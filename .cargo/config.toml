@@ -1,0 +1,13 @@
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = [
+    "-C", "target-feature=+crt-static",
+    "-C", "control-flow-guard",
+    "-C", "link-arg=/DYNAMICBASE",
+    "-C", "link-arg=/HIGHENTROPYVA",
+    "-C", "link-arg=/NXCOMPAT",
+    "-C", "link-arg=/CETCOMPAT",
+    "-C", "link-arg=/guard:cf",
+]
+
+[target.'cfg(target_os = "linux")']
+rustflags = ["-C", "relro-level=full", "-C", "link-arg=-Wl,-z,noexecstack"]

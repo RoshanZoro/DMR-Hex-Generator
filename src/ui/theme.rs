@@ -1,143 +1,173 @@
-//! Theming: matching light and dark palettes, selected from the OS preference
-//! and threaded through the UI.
+use std::sync::Arc;
 
-use egui::{Color32, Rounding, Stroke, Style, Visuals};
+use egui::{Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke, Style, Visuals};
 
-/// A full set of semantic colors for one theme variant.
 #[derive(Clone, Copy)]
 pub struct Palette {
     pub dark: bool,
+    pub chrome: Color32,
     pub bg: Color32,
+    pub rail: Color32,
     pub surface: Color32,
-    pub surface_hi: Color32,
-    pub border: Color32,
+    pub sunken: Color32,
+    pub raised: Color32,
+    pub line: Color32,
+    pub line_strong: Color32,
+    pub text: Color32,
+    pub text2: Color32,
+    pub muted: Color32,
     pub accent: Color32,
-    pub accent_hover: Color32,
+    pub accent_hi: Color32,
+    pub accent_soft: Color32,
     pub on_accent: Color32,
     pub ok: Color32,
-    pub danger: Color32,
-    pub muted: Color32,
-    pub text: Color32,
+    pub warn: Color32,
+    pub bad: Color32,
 }
 
-const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
-    Color32::from_rgb(r, g, b)
+const fn hex(v: u32) -> Color32 {
+    Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
 }
 
-/// Dark theme — deep slate with a teal accent.
-pub fn dark() -> Palette {
-    Palette {
-        dark: true,
-        bg: rgb(0x0d, 0x11, 0x17),
-        surface: rgb(0x16, 0x1c, 0x24),
-        surface_hi: rgb(0x23, 0x2c, 0x38),
-        border: rgb(0x2c, 0x37, 0x44),
-        accent: rgb(0x2d, 0xd4, 0xbf),
-        accent_hover: rgb(0x5e, 0xea, 0xd4),
-        on_accent: rgb(0x04, 0x1a, 0x17),
-        ok: rgb(0x4a, 0xde, 0x80),
-        danger: rgb(0xf8, 0x71, 0x71),
-        muted: rgb(0x8b, 0x97, 0xa7),
-        text: rgb(0xe6, 0xed, 0xf3),
-    }
+pub const GRAPHITE: Palette = Palette {
+    dark: true,
+    chrome: hex(0x0E0F11),
+    bg: hex(0x131417),
+    rail: hex(0x0F1012),
+    surface: hex(0x191A1E),
+    sunken: hex(0x111215),
+    raised: hex(0x222328),
+    line: hex(0x2A2C31),
+    line_strong: hex(0x3A3D44),
+    text: hex(0xECE9E2),
+    text2: hex(0xB4B1AA),
+    muted: hex(0x7C7B77),
+    accent: hex(0xC9A14A),
+    accent_hi: hex(0xDDB866),
+    accent_soft: hex(0x2E2716),
+    on_accent: hex(0x15110A),
+    ok: hex(0x4DB37E),
+    warn: hex(0xE0A43A),
+    bad: hex(0xE5564E),
+};
+
+pub const PAPER: Palette = Palette {
+    dark: false,
+    chrome: hex(0xE4E1DA),
+    bg: hex(0xEFEDE7),
+    rail: hex(0xE8E5DE),
+    surface: hex(0xFBFAF7),
+    sunken: hex(0xF2F0EB),
+    raised: hex(0xFFFFFF),
+    line: hex(0xD9D5CB),
+    line_strong: hex(0xBFB9AD),
+    text: hex(0x17181A),
+    text2: hex(0x45443F),
+    muted: hex(0x7D7A72),
+    accent: hex(0x8A6716),
+    accent_hi: hex(0x725410),
+    accent_soft: hex(0xF1E7CF),
+    on_accent: hex(0xFFFFFF),
+    ok: hex(0x1F7A4D),
+    warn: hex(0x9C6200),
+    bad: hex(0xB3261E),
+};
+
+pub fn palette(dark: bool) -> Palette {
+    if dark { GRAPHITE } else { PAPER }
 }
 
-/// Light theme — soft paper with a deeper teal accent for contrast.
-pub fn light() -> Palette {
-    Palette {
-        dark: false,
-        bg: rgb(0xf2, 0xf4, 0xf7),
-        surface: rgb(0xff, 0xff, 0xff),
-        surface_hi: rgb(0xe9, 0xed, 0xf2),
-        border: rgb(0xd4, 0xda, 0xe2),
-        accent: rgb(0x0d, 0x94, 0x88),
-        accent_hover: rgb(0x0f, 0x76, 0x6e),
-        on_accent: rgb(0xff, 0xff, 0xff),
-        ok: rgb(0x15, 0x9a, 0x52),
-        danger: rgb(0xd9, 0x34, 0x34),
-        muted: rgb(0x5b, 0x65, 0x73),
-        text: rgb(0x1c, 0x24, 0x30),
-    }
+const MEDIUM: &str = "medium";
+const SEMIBOLD: &str = "semibold";
+const MONO_MEDIUM: &str = "mono-medium";
+
+pub fn install_fonts(ctx: &egui::Context) {
+    let mut fonts = FontDefinitions::default();
+    let mut add = |name: &str, bytes: &'static [u8]| {
+        fonts.font_data.insert(name.into(), Arc::new(FontData::from_static(bytes)));
+    };
+    add("plex", include_bytes!("../../assets/fonts/IBMPlexSans-Regular.ttf"));
+    add("plex-medium", include_bytes!("../../assets/fonts/IBMPlexSans-Medium.ttf"));
+    add("plex-semibold", include_bytes!("../../assets/fonts/IBMPlexSans-SemiBold.ttf"));
+    add("plex-mono", include_bytes!("../../assets/fonts/IBMPlexMono-Regular.ttf"));
+    add("plex-mono-medium", include_bytes!("../../assets/fonts/IBMPlexMono-Medium.ttf"));
+
+    let fallback: Vec<String> = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
+    let family = |first: &str| std::iter::once(first.to_string()).chain(fallback.iter().cloned()).collect::<Vec<_>>();
+    fonts.families.insert(FontFamily::Proportional, family("plex"));
+    fonts.families.insert(FontFamily::Monospace, family("plex-mono"));
+    fonts.families.insert(FontFamily::Name(MEDIUM.into()), family("plex-medium"));
+    fonts.families.insert(FontFamily::Name(SEMIBOLD.into()), family("plex-semibold"));
+    fonts.families.insert(FontFamily::Name(MONO_MEDIUM.into()), family("plex-mono-medium"));
+    ctx.set_fonts(fonts);
 }
 
-/// Build the palette matching the OS preference.
-pub fn for_system(is_dark: bool) -> Palette {
-    if is_dark { dark() } else { light() }
+pub fn regular(size: f32) -> FontId {
+    FontId::proportional(size)
 }
 
-/// Apply a palette to the egui context, styling every widget state so buttons,
-/// inputs, sliders and frames all read consistently.
-pub fn apply(ctx: &egui::Context, p: Palette) {
-    let mut style = Style::default();
+pub fn medium(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(MEDIUM.into()))
+}
+
+pub fn semibold(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(SEMIBOLD.into()))
+}
+
+pub fn mono(size: f32) -> FontId {
+    FontId::monospace(size)
+}
+
+pub fn mono_medium(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(MONO_MEDIUM.into()))
+}
+
+pub const RADIUS: u8 = 3;
+
+pub fn style(p: &Palette) -> Style {
+    let mut s = Style::default();
     let mut v = if p.dark { Visuals::dark() } else { Visuals::light() };
-
     v.dark_mode = p.dark;
     v.override_text_color = Some(p.text);
     v.panel_fill = p.bg;
-    v.window_fill = p.surface;
-    v.window_stroke = Stroke::new(1.0, p.border);
-    v.window_rounding = Rounding::same(10.0);
-    v.extreme_bg_color = if p.dark {
-        rgb(0x0a, 0x0e, 0x13)
-    } else {
-        rgb(0xff, 0xff, 0xff)
-    };
-    v.faint_bg_color = p.surface_hi;
+    v.window_fill = p.raised;
+    v.window_stroke = Stroke::new(1.0, p.line_strong);
+    v.window_corner_radius = CornerRadius::same(RADIUS + 1);
+    v.menu_corner_radius = CornerRadius::same(RADIUS + 1);
+    v.extreme_bg_color = p.sunken;
+    v.faint_bg_color = p.surface;
     v.hyperlink_color = p.accent;
-    v.selection.bg_fill = p.accent.linear_multiply(0.35);
+    v.selection.bg_fill = p.accent.gamma_multiply(0.35);
     v.selection.stroke = Stroke::new(1.0, p.accent);
-    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, p.border);
-
-    let rounding = Rounding::same(7.0);
-
-    // Non-interactive (labels, separators, frame outlines)
+    v.popup_shadow = egui::Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha(if p.dark { 140 } else { 40 }) };
+    v.window_shadow = v.popup_shadow;
+    let r = CornerRadius::same(RADIUS);
     let w = &mut v.widgets;
-    w.noninteractive.bg_fill = p.surface;
-    w.noninteractive.weak_bg_fill = p.surface;
-    w.noninteractive.bg_stroke = Stroke::new(1.0, p.border);
-    w.noninteractive.fg_stroke = Stroke::new(1.0, p.text);
-    w.noninteractive.rounding = rounding;
-
-    // Resting buttons / inputs
-    w.inactive.bg_fill = p.surface_hi;
-    w.inactive.weak_bg_fill = p.surface_hi;
-    w.inactive.bg_stroke = Stroke::new(1.0, p.border);
-    w.inactive.fg_stroke = Stroke::new(1.0, p.text);
-    w.inactive.rounding = rounding;
-    w.inactive.expansion = 0.0;
-
-    // Hover
-    w.hovered.bg_fill = if p.dark { p.surface_hi } else { rgb(0xdf, 0xe5, 0xec) };
-    w.hovered.weak_bg_fill = w.hovered.bg_fill;
-    w.hovered.bg_stroke = Stroke::new(1.2, p.accent_hover);
-    w.hovered.fg_stroke = Stroke::new(1.0, p.text);
-    w.hovered.rounding = rounding;
-    w.hovered.expansion = 1.0;
-
-    // Pressed / on
-    w.active.bg_fill = p.accent;
-    w.active.weak_bg_fill = p.accent;
-    w.active.bg_stroke = Stroke::new(1.0, p.accent);
-    w.active.fg_stroke = Stroke::new(1.0, p.on_accent);
-    w.active.rounding = rounding;
-    w.active.expansion = 0.0;
-
-    // Open (combo boxes etc.)
-    w.open.bg_fill = p.surface_hi;
-    w.open.weak_bg_fill = p.surface_hi;
-    w.open.bg_stroke = Stroke::new(1.0, p.border);
-    w.open.fg_stroke = Stroke::new(1.0, p.text);
-    w.open.rounding = rounding;
-
-    style.visuals = v;
-
-    style.spacing.item_spacing = egui::vec2(10.0, 10.0);
-    style.spacing.button_padding = egui::vec2(12.0, 7.0);
-    style.spacing.window_margin = egui::Margin::same(14.0);
-    style.spacing.menu_margin = egui::Margin::same(10.0);
-    style.spacing.interact_size.y = 28.0;
-    style.spacing.slider_width = 168.0;
-    style.spacing.scroll = egui::style::ScrollStyle::solid();
-
-    ctx.set_style(style);
+    for (state, fill, stroke) in [
+        (&mut w.noninteractive, p.surface, p.line),
+        (&mut w.inactive, p.raised, p.line_strong),
+        (&mut w.hovered, p.raised, p.accent),
+        (&mut w.active, p.accent_soft, p.accent),
+        (&mut w.open, p.raised, p.line_strong),
+    ] {
+        state.bg_fill = fill;
+        state.weak_bg_fill = fill;
+        state.bg_stroke = Stroke::new(1.0, stroke);
+        state.fg_stroke = Stroke::new(1.0, p.text);
+        state.corner_radius = r;
+        state.expansion = 0.0;
+    }
+    w.noninteractive.fg_stroke = Stroke::new(1.0, p.text2);
+    s.visuals = v;
+    s.spacing.item_spacing = egui::vec2(8.0, 8.0);
+    s.spacing.button_padding = egui::vec2(12.0, 6.0);
+    s.spacing.interact_size.y = 30.0;
+    s.spacing.scroll = egui::style::ScrollStyle::thin();
+    s.spacing.scroll.bar_width = 6.0;
+    s.interaction.selectable_labels = false;
+    s.text_styles.insert(egui::TextStyle::Body, regular(13.5));
+    s.text_styles.insert(egui::TextStyle::Button, medium(13.0));
+    s.text_styles.insert(egui::TextStyle::Small, regular(11.5));
+    s.text_styles.insert(egui::TextStyle::Monospace, mono(13.0));
+    s
 }

@@ -1,4 +1,4 @@
 /target
-
-# IDE
 /.idea
+/.vscode
+*.png.tmp

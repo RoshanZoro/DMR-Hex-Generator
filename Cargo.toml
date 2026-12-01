@@ -1,16 +1,54 @@
 [package]
 name = "dmr_hex"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
-description = "Secure generator for DMR AES hex keys"
+rust-version = "1.85"
+description = "Hardened generator for DMR AES / ARC4 key material"
+build = "build.rs"
 
 [dependencies]
-eframe = { version = "0.29", default-features = false, features = ["default_fonts", "glow"] }
-egui = "0.29"
-getrandom = "0.2"
+eframe = { version = "0.37", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
+egui = { version = "0.37", default-features = false }
+getrandom = "0.3"
 zeroize = "1.8"
-arboard = "3"
+arboard = { version = "3.7", features = ["wayland-data-control"] }
 region = "3"
+aes = { version = "0.8", features = ["zeroize"] }
+raw-window-handle = "0.6"
+image = { version = "0.25", optional = true, default-features = false, features = ["png"] }
+
+[features]
+# Development only: lets the app photograph itself. Never enable for operational builds.
+dev-screenshot = ["dep:image"]
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Security_Cryptography",
+    "Win32_System_Console",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_ErrorReporting",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
+windows-future = "0.3"
+windows = { version = "0.62", features = [
+    "Foundation",
+    "Security_Credentials_UI",
+    "Win32_Foundation",
+    "Win32_System_WinRT",
+] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
 
 [profile.release]
 opt-level = 3
@@ -18,3 +56,4 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
+debug = false

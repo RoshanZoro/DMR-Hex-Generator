@@ -1,3 +1,3 @@
-//! Presentation layer: theme and shared visual constants.
-
+pub mod icons;
 pub mod theme;
+pub mod widgets;

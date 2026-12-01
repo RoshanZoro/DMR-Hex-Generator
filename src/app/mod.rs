@@ -1,601 +1,584 @@
-//! The egui application: state, layout, and event handling.
+mod chrome;
+mod console;
+#[cfg(feature = "dev-screenshot")]
+mod devshot;
+mod pages;
 
+use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 use eframe::CreationContext;
-use egui::{Align, Layout, RichText};
-use zeroize::Zeroizing;
+use egui::{Key, Modifiers, Ui, ViewportCommand};
 
-use crate::clipboard::ClipboardManager;
-use crate::config::{Config, KeySize, MAX_KEYS, MIN_KEYS};
-use crate::crypto;
-use crate::security::SecretBytes;
+use crate::clipboard::Clipboard;
+use crate::config::{Algorithm, MAX_KEY_ID, MAX_KEYS, Marking, Options, Policy, RevealMode, ThemeChoice};
+use crate::crypto::{self, TestResult};
+use crate::journal::{Journal, Tone};
+use crate::platform::{self, Protection, State};
 use crate::ui::theme::{self, Palette};
+use crate::vault::{Seal, Vault};
 
-/// One generated key plus its on-screen reveal state.
-struct KeyEntry {
-    secret: SecretBytes,
-    revealed: bool,
+const CLIP_SLOT: usize = MAX_KEYS;
+const VAULT_SLOTS: usize = MAX_KEYS + 2;
+
+pub struct KeyEntry {
+    pub slot: usize,
+    pub id: usize,
+    pub alg: Algorithm,
+    pub kcv: Option<[u8; 3]>,
+    pub revealed: bool,
+    pub born: f64,
 }
 
-impl KeyEntry {
-    fn hex(&self, uppercase: bool) -> Zeroizing<String> {
-        crypto::to_hex(self.secret.as_slice(), uppercase)
-    }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Page {
+    Console,
+    Policy,
+    Journal,
+    Integrity,
 }
 
-/// Deferred UI actions, applied after the immediate-mode frame is built to
-/// avoid borrowing `self` mutably while reading the key list.
-enum Action {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Action {
     Generate,
-    ClearAll,
+    DestroyAll,
+    EmergencyWipe,
     Copy(usize),
-    ToggleReveal(usize),
-    RevealAll(bool),
+    Reveal(usize),
+    HideAll,
+    Verify,
+    Lock,
+    RerunTests,
 }
 
-#[derive(PartialEq)]
-enum StatusKind {
-    Info,
-    Good,
-    Error,
+struct ClipState {
+    deadline: Option<Instant>,
+    id: usize,
+    len: usize,
+    upper: bool,
 }
 
-pub struct KeygenApp {
-    config: Config,
+type Verification = (Receiver<Result<bool, String>>, Option<Action>);
+
+#[derive(Default)]
+struct Operator {
+    available: Option<bool>,
+    probe: Option<Receiver<bool>>,
+    pending: Option<Verification>,
+    until: Option<Instant>,
+}
+
+pub struct App {
+    vault: Vault,
     keys: Vec<KeyEntry>,
-    clipboard: ClipboardManager,
-
+    alg: Algorithm,
+    quantity: usize,
+    first_id: usize,
+    upper: bool,
+    policy: Policy,
+    operator_forced: bool,
+    page: Page,
+    clipboard: Clipboard,
+    clip: Option<ClipState>,
+    destroy_at: Option<Instant>,
+    destroy_total: Duration,
+    journal: Journal,
+    status: (String, Tone),
+    tests: Vec<TestResult>,
+    protections: Vec<Protection>,
+    marking: Marking,
+    marking_locked: bool,
     palette: Palette,
-    dark_mode: bool,
-    /// Forces a theme regardless of the OS (`DMR_THEME=dark|light`); `None`
-    /// means follow the system preference.
-    theme_override: Option<bool>,
-
-    status: String,
-    status_kind: StatusKind,
-
-    clipboard_wipe_deadline: Option<Instant>,
-    keys_clear_deadline: Option<Instant>,
+    hwnd: isize,
+    styled: Option<(bool, egui::Color32)>,
+    title: String,
+    operator: Operator,
+    session: String,
+    started: Instant,
+    focused: bool,
+    #[cfg(feature = "dev-screenshot")]
+    devshot: Option<devshot::DevShot>,
 }
 
-impl KeygenApp {
-    pub fn new(cc: &CreationContext<'_>) -> Self {
-        // eframe seeds the default style's dark_mode from the OS theme, so it
-        // reflects the system preference at startup.
-        let theme_override = std::env::var("DMR_THEME")
-            .ok()
-            .map(|t| !t.eq_ignore_ascii_case("light"));
-        let dark = theme_override.unwrap_or(cc.egui_ctx.style().visuals.dark_mode);
-        let palette = theme::for_system(dark);
-        theme::apply(&cc.egui_ctx, palette);
+impl App {
+    pub fn new(cc: &CreationContext<'_>, opts: Options, mut protections: Vec<Protection>) -> Self {
+        theme::install_fonts(&cc.egui_ctx);
+        cc.egui_ctx.set_style_of(egui::Theme::Dark, theme::style(&theme::GRAPHITE));
+        cc.egui_ctx.set_style_of(egui::Theme::Light, theme::style(&theme::PAPER));
 
-        let clipboard = ClipboardManager::new();
-        let mut status =
-            "Ready — keys come from the OS CSPRNG and are held in RAM only.".to_string();
-        let mut status_kind = StatusKind::Info;
-        if let Some(err) = clipboard.init_error() {
-            status = format!("Clipboard unavailable: {err}");
-            status_kind = StatusKind::Error;
+        let hwnd = window_handle(cc);
+        let capture_allowed = cfg!(feature = "dev-screenshot");
+        protections.insert(
+            0,
+            if hwnd == 0 && cfg!(windows) {
+                Protection::new("Screen capture shield", State::Failed, "no native window handle")
+            } else if capture_allowed {
+                Protection::new("Screen capture shield", State::Failed, "disabled: development screenshot build")
+            } else {
+                platform::protect_window(hwnd)
+            },
+        );
+
+        let vault = Vault::new(VAULT_SLOTS).expect("cannot allocate secure memory");
+        let tests = crypto::self_tests(&vault);
+        let mut journal = Journal::default();
+        journal.add(Tone::Info, format!("Session opened on {}", platform::os_name()));
+        for t in &tests {
+            if !t.passed {
+                journal.add(Tone::Bad, format!("Self-test failed: {}", t.name));
+            }
+        }
+        let passed = tests.iter().all(|t| t.passed);
+        journal.add(
+            if passed { Tone::Good } else { Tone::Bad },
+            if passed {
+                format!("All {} power-on self-tests passed", tests.len())
+            } else {
+                "Self-tests failed: generation disabled".into()
+            },
+        );
+        for pr in protections.iter().filter(|p| p.state == State::Failed) {
+            journal.add(Tone::Warn, format!("{}: {}", pr.name, pr.detail));
         }
 
-        KeygenApp {
-            config: Config::default(),
-            keys: Vec::new(),
-            clipboard,
-            palette,
-            dark_mode: dark,
-            theme_override,
-            status,
-            status_kind,
-            clipboard_wipe_deadline: None,
-            keys_clear_deadline: None,
-        }
-    }
+        let mut sid = [0u8; 4];
+        let _ = crypto::fill_random(&mut sid);
+        let session = format!("{:02X}{:02X}-{:02X}{:02X}", sid[0], sid[1], sid[2], sid[3]);
 
-    /// Follow the OS light/dark preference and re-apply the theme each frame.
-    /// eframe re-asserts its default visuals every frame, so we must override
-    /// them here or the widget colors get clobbered.
-    fn sync_theme(&mut self, ctx: &egui::Context) {
-        let dark = self.theme_override.unwrap_or_else(|| {
-            ctx.input(|i| i.raw.system_theme)
-                .map(|t| t == egui::Theme::Dark)
-                .unwrap_or(self.dark_mode)
+        let mut policy = Policy::default();
+        if let Some(t) = opts.theme {
+            policy.theme = t;
+        }
+        policy.require_operator = opts.require_operator;
+
+        let (tx, rx) = channel();
+        let ctx = cc.egui_ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(platform::operator_available());
+            ctx.request_repaint();
         });
-        self.dark_mode = dark;
-        self.palette = theme::for_system(dark);
-        theme::apply(ctx, self.palette);
+
+        let clipboard = Clipboard::new();
+        if let Some(e) = &clipboard.error {
+            journal.add(Tone::Bad, format!("Clipboard unavailable: {e}"));
+        }
+
+        let status = if passed {
+            ("Ready. Key material is generated by the OS CSPRNG and held in guarded memory only.".to_string(), Tone::Info)
+        } else {
+            ("Self-tests failed. Key generation is disabled; see System integrity.".to_string(), Tone::Bad)
+        };
+
+        let mut app = App {
+            vault,
+            keys: Vec::new(),
+            alg: Algorithm::Aes256,
+            quantity: 4,
+            first_id: 1,
+            upper: true,
+            policy,
+            operator_forced: opts.require_operator,
+            page: Page::Console,
+            clipboard,
+            clip: None,
+            destroy_at: None,
+            destroy_total: Duration::ZERO,
+            journal,
+            status,
+            tests,
+            protections,
+            marking: opts.marking,
+            marking_locked: opts.marking_locked,
+            palette: theme::GRAPHITE,
+            hwnd,
+            styled: None,
+            title: String::new(),
+            operator: Operator { probe: Some(rx), ..Default::default() },
+            session,
+            started: Instant::now(),
+            focused: true,
+            #[cfg(feature = "dev-screenshot")]
+            devshot: devshot::DevShot::from_env(),
+        };
+        app.apply_theme(&cc.egui_ctx);
+        app
     }
 
-    fn set_status(&mut self, msg: impl Into<String>, kind: StatusKind) {
-        self.status = msg.into();
-        self.status_kind = kind;
+    fn tests_ok(&self) -> bool {
+        self.tests.iter().all(|t| t.passed)
     }
 
-    // ---- Actions -----------------------------------------------------------
+    fn say(&mut self, tone: Tone, msg: impl Into<String>) {
+        let msg = msg.into();
+        self.journal.add(tone, msg.clone());
+        self.status = (msg, tone);
+    }
+
+    fn apply_theme(&mut self, ctx: &egui::Context) {
+        let pref = match self.policy.theme {
+            ThemeChoice::System => egui::ThemePreference::System,
+            ThemeChoice::Dark => egui::ThemePreference::Dark,
+            ThemeChoice::Light => egui::ThemePreference::Light,
+        };
+        ctx.set_theme(pref);
+        let dark = ctx.theme() == egui::Theme::Dark;
+        self.palette = theme::palette(dark);
+        let key = (dark, self.marking.bg);
+        if self.styled != Some(key) && self.hwnd != 0 {
+            let p = self.palette;
+            platform::style_window(self.hwnd, dark, p.chrome, p.text2, self.marking.bg);
+            self.styled = Some(key);
+        }
+        let title = format!("DMR Key Generation Console  ·  {}", self.marking.text);
+        if title != self.title {
+            ctx.send_viewport_cmd(ViewportCommand::Title(title.clone()));
+            self.title = title;
+        }
+    }
+
+    pub fn operator_ok(&self) -> bool {
+        !self.policy.require_operator || self.operator.until.is_some_and(|u| Instant::now() < u)
+    }
+
+    fn gate(&mut self, action: Action) -> bool {
+        if self.operator_ok() {
+            return true;
+        }
+        self.request_verification(Some(action));
+        false
+    }
+
+    fn request_verification(&mut self, then: Option<Action>) {
+        if self.operator.pending.is_some() {
+            return;
+        }
+        if self.operator.available != Some(true) {
+            self.say(Tone::Bad, format!("Operator verification is required but {} is not available.", platform::OPERATOR_METHOD));
+            return;
+        }
+        let (tx, rx) = channel();
+        let hwnd = self.hwnd;
+        std::thread::spawn(move || {
+            let _ = tx.send(platform::verify_operator(hwnd, "Verify your identity to access DMR key material"));
+        });
+        self.operator.pending = Some((rx, then));
+        self.status = ("Awaiting operator verification…".into(), Tone::Info);
+    }
+
+    fn poll_operator(&mut self, ctx: &egui::Context) {
+        if let Some(rx) = &self.operator.probe {
+            if let Ok(ok) = rx.try_recv() {
+                self.operator.available = Some(ok);
+                self.operator.probe = None;
+                if ok {
+                    self.policy.require_operator = true;
+                }
+                self.journal.add(
+                    if ok { Tone::Info } else { Tone::Warn },
+                    format!("Operator verification ({}) {}", platform::OPERATOR_METHOD, if ok { "available" } else { "not available" }),
+                );
+            }
+        }
+        let Some((rx, _)) = &self.operator.pending else {
+            return;
+        };
+        let Ok(result) = rx.try_recv() else {
+            ctx.request_repaint_after(Duration::from_millis(100));
+            return;
+        };
+        let then = self.operator.pending.take().and_then(|(_, a)| a);
+        match result {
+            Ok(true) => {
+                self.operator.until = Some(Instant::now() + Duration::from_secs(self.policy.operator_window_secs));
+                self.say(Tone::Good, format!("Operator verified with {}", platform::OPERATOR_METHOD));
+                if let Some(a) = then {
+                    self.apply(a);
+                }
+            }
+            Ok(false) => self.say(Tone::Warn, "Operator verification cancelled"),
+            Err(e) => self.say(Tone::Bad, format!("Operator verification failed: {e}")),
+        }
+    }
+
+    fn destroy_keys(&mut self) -> usize {
+        self.clear_clipboard();
+        let n = self.keys.len();
+        for k in self.keys.drain(..) {
+            self.vault.wipe(k.slot);
+        }
+        self.destroy_at = None;
+        n
+    }
+
+    fn clear_clipboard(&mut self) -> bool {
+        let Some(c) = self.clip.take() else {
+            return false;
+        };
+        let hex = self.vault.read(CLIP_SLOT, |k| crypto::to_hex(&k[..c.len], c.upper));
+        self.vault.wipe(CLIP_SLOT);
+        self.clipboard.clear_if(&hex)
+    }
 
     fn generate(&mut self) {
-        // Dropping old entries zeroizes their key material immediately.
-        self.keys.clear();
-
-        let n = self.config.num_keys.clamp(MIN_KEYS, MAX_KEYS);
-        let byte_len = self.config.key_size.bytes();
-
-        for _ in 0..n {
-            match crypto::generate_key(byte_len) {
-                Ok(secret) => self.keys.push(KeyEntry {
-                    secret,
-                    revealed: !self.config.start_hidden,
-                }),
-                Err(e) => {
-                    self.keys.clear();
-                    self.set_status(
-                        format!("Generation aborted — {e}. No keys produced."),
-                        StatusKind::Error,
-                    );
-                    self.keys_clear_deadline = None;
-                    return;
-                }
-            }
-        }
-
-        let locked = self.keys.iter().all(|k| k.secret.is_locked());
-        let lock_note = if locked {
-            "memory-locked"
-        } else {
-            "in RAM (page-lock unavailable)"
-        };
-        let strength = match self.config.key_size {
-            KeySize::Aes256 => "AES-256",
-            KeySize::Aes128 => "AES-128",
-        };
-        self.set_status(
-            format!("Generated {n} {strength} key(s) — {lock_note}."),
-            StatusKind::Good,
-        );
-
-        self.keys_clear_deadline = if self.config.auto_clear_enabled {
-            Some(Instant::now() + Duration::from_secs(self.config.auto_clear_secs))
-        } else {
-            None
-        };
-    }
-
-    fn clear_all(&mut self) {
-        let had = !self.keys.is_empty();
-        self.keys.clear();
-        self.keys_clear_deadline = None;
-        if had {
-            self.set_status("Keys cleared and wiped from memory.", StatusKind::Good);
-        }
-    }
-
-    fn copy(&mut self, idx: usize) {
-        let Some(entry) = self.keys.get(idx) else {
+        if !self.tests_ok() {
+            self.say(Tone::Bad, "Generation refused: self-tests have not passed.");
             return;
-        };
-        let hex = entry.hex(self.config.uppercase);
-        match self.clipboard.set(hex) {
-            Ok(()) => {
-                if self.config.clipboard_wipe_enabled {
-                    self.clipboard_wipe_deadline = Some(
-                        Instant::now() + Duration::from_secs(self.config.clipboard_wipe_secs),
-                    );
-                    self.set_status(
-                        format!(
-                            "Copied key #{} — clipboard wipes in {}s.",
-                            idx + 1,
-                            self.config.clipboard_wipe_secs
-                        ),
-                        StatusKind::Good,
-                    );
-                } else {
-                    self.clipboard_wipe_deadline = None;
-                    self.set_status(
-                        format!("Copied key #{} (clipboard auto-wipe is off).", idx + 1),
-                        StatusKind::Info,
-                    );
+        }
+        self.destroy_keys();
+        let n = self.quantity.clamp(1, (MAX_KEY_ID + 1 - self.first_id).min(MAX_KEYS));
+        let slots: Vec<usize> = (0..n).collect();
+        match crypto::generate(&self.vault, self.alg, &slots) {
+            Ok(out) => {
+                let now = self.started.elapsed().as_secs_f64();
+                self.keys = out
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, g)| KeyEntry { slot: g.slot, id: self.first_id + i, alg: self.alg, kcv: g.kcv, revealed: false, born: now })
+                    .collect();
+                if self.policy.auto_destroy {
+                    self.destroy_total = Duration::from_secs(self.policy.auto_destroy_secs);
+                    self.destroy_at = Some(Instant::now() + self.destroy_total);
                 }
+                let first = self.keys.first().map(|k| k.id).unwrap_or(0);
+                let last = self.keys.last().map(|k| k.id).unwrap_or(0);
+                let kcvs: Vec<String> =
+                    self.keys.iter().filter_map(|k| k.kcv.map(|c| format!("{:02X}{:02X}{:02X}", c[0], c[1], c[2]))).collect();
+                let detail = if kcvs.is_empty() { String::new() } else { format!(" · KCV {}", kcvs.join(" ")) };
+                self.journal.add(Tone::Good, format!("Generated {n} × {} key ID {first:03}–{last:03}{detail}", self.alg.name()));
+                self.status = (
+                    format!(
+                        "{n} {} key{} generated into guarded memory{}.",
+                        self.alg.name(),
+                        if n == 1 { "" } else { "s" },
+                        if self.vault.locked { ", locked and encrypted" } else { " (encrypted, page lock refused)" }
+                    ),
+                    Tone::Good,
+                );
             }
-            Err(e) => self.set_status(format!("Copy failed: {e}"), StatusKind::Error),
+            Err(e) => self.say(Tone::Bad, format!("Generation aborted, nothing produced: {e}")),
         }
     }
 
-    fn apply(&mut self, action: Action) {
+    fn copy(&mut self, i: usize) {
+        if !self.gate(Action::Copy(i)) {
+            return;
+        }
+        let Some(k) = self.keys.get(i) else { return };
+        let (slot, id, len, upper) = (k.slot, k.id, k.alg.bytes(), self.upper);
+        self.clear_clipboard();
+        let hex = self.vault.read(slot, |key| {
+            self.vault.write(CLIP_SLOT, |c| c[..len].copy_from_slice(&key[..len]));
+            crypto::to_hex(&key[..len], upper)
+        });
+        match self.clipboard.set(&hex) {
+            Ok(()) => {
+                let deadline = self.policy.clipboard_wipe.then(|| Instant::now() + Duration::from_secs(self.policy.clipboard_wipe_secs));
+                self.clip = Some(ClipState { deadline, id, len, upper });
+                let note = match deadline {
+                    Some(_) => format!("clears in {} s", self.policy.clipboard_wipe_secs),
+                    None => "auto-clear is off".into(),
+                };
+                self.say(Tone::Good, format!("Key {id:03} copied to the isolated clipboard; {note}"));
+            }
+            Err(e) => {
+                self.vault.wipe(CLIP_SLOT);
+                self.say(Tone::Bad, format!("Copy failed: {e}"));
+            }
+        }
+    }
+
+    pub fn apply(&mut self, action: Action) {
         match action {
             Action::Generate => self.generate(),
-            Action::ClearAll => self.clear_all(),
+            Action::DestroyAll => {
+                let n = self.destroy_keys();
+                if n > 0 {
+                    self.say(Tone::Good, format!("{n} key{} destroyed and memory overwritten", if n == 1 { "" } else { "s" }));
+                }
+            }
+            Action::EmergencyWipe => {
+                let n = self.destroy_keys();
+                self.operator.until = None;
+                self.say(Tone::Warn, format!("Emergency wipe: {n} keys destroyed, clipboard cleared, operator session revoked"));
+            }
             Action::Copy(i) => self.copy(i),
-            Action::ToggleReveal(i) => {
-                if let Some(k) = self.keys.get_mut(i) {
-                    k.revealed = !k.revealed;
+            Action::Reveal(i) => {
+                if self.gate(Action::Reveal(i)) && self.policy.reveal_mode == RevealMode::Toggle {
+                    if let Some(k) = self.keys.get_mut(i) {
+                        k.revealed = !k.revealed;
+                    }
                 }
             }
-            Action::RevealAll(v) => {
-                for k in &mut self.keys {
-                    k.revealed = v;
-                }
+            Action::HideAll => self.keys.iter_mut().for_each(|k| k.revealed = false),
+            Action::Verify => self.request_verification(None),
+            Action::Lock => {
+                self.operator.until = None;
+                self.keys.iter_mut().for_each(|k| k.revealed = false);
+                self.say(Tone::Info, "Operator session locked");
+            }
+            Action::RerunTests => {
+                self.tests = crypto::self_tests(&self.vault);
+                let ok = self.tests_ok();
+                self.say(
+                    if ok { Tone::Good } else { Tone::Bad },
+                    if ok { "Self-tests re-run: all passed" } else { "Self-tests re-run: FAILED, generation disabled" },
+                );
             }
         }
     }
 
-    // ---- Timers ------------------------------------------------------------
-
-    fn process_timers(&mut self, ctx: &egui::Context) {
+    fn timers(&mut self, ctx: &egui::Context) {
         let now = Instant::now();
-
-        if let Some(deadline) = self.clipboard_wipe_deadline {
-            if now >= deadline {
-                let wiped = self.clipboard.wipe_if_ours();
-                self.clipboard_wipe_deadline = None;
-                self.set_status(
-                    if wiped {
-                        "Clipboard wiped.".to_string()
+        if let Some(d) = self.clip.as_ref().and_then(|c| c.deadline) {
+            if now >= d {
+                let id = self.clip.as_ref().map(|c| c.id).unwrap_or(0);
+                let cleared = self.clear_clipboard();
+                self.say(
+                    Tone::Info,
+                    if cleared {
+                        format!("Clipboard cleared (key {id:03})")
                     } else {
-                        "Clipboard wipe skipped (contents changed).".to_string()
+                        "Clipboard left alone: its contents had changed".into()
                     },
-                    StatusKind::Info,
                 );
             }
         }
+        if self.destroy_at.is_some_and(|d| now >= d) {
+            let n = self.destroy_keys();
+            self.say(Tone::Info, format!("Retention period ended: {n} keys destroyed"));
+        }
+        if self.operator.until.is_some_and(|u| now >= u) {
+            self.operator.until = None;
+            self.keys.iter_mut().for_each(|k| k.revealed = false);
+            self.journal.add(Tone::Info, "Operator authorisation expired");
+        }
+        ctx.request_repaint_after(Duration::from_millis(if self.keys.is_empty() { 1000 } else { 250 }));
+    }
 
-        if let Some(deadline) = self.keys_clear_deadline {
-            if now >= deadline {
-                self.keys.clear();
-                self.keys_clear_deadline = None;
-                self.set_status("Keys auto-cleared and wiped from memory.", StatusKind::Info);
+    fn shortcuts(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
+        ctx.input_mut(|i| {
+            if i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::X) {
+                actions.push(Action::EmergencyWipe);
             }
-        }
-
-        // Keep repainting while a countdown is live so timers fire and the
-        // displayed seconds tick down even without user input.
-        if self.clipboard_wipe_deadline.is_some() || self.keys_clear_deadline.is_some() {
-            ctx.request_repaint_after(Duration::from_millis(250));
-        }
-    }
-
-    fn secs_left(deadline: Option<Instant>) -> Option<u64> {
-        deadline.map(|d| d.saturating_duration_since(Instant::now()).as_secs())
-    }
-
-    // ---- Reusable UI bits --------------------------------------------------
-
-    fn section_label(ui: &mut egui::Ui, p: &Palette, text: &str) {
-        ui.add_space(2.0);
-        ui.label(
-            RichText::new(text)
-                .size(11.5)
-                .strong()
-                .color(p.muted),
-        );
-        ui.add_space(4.0);
-    }
-
-    fn card<R>(ui: &mut egui::Ui, p: &Palette, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-        egui::Frame::none()
-            .fill(p.surface)
-            .stroke(egui::Stroke::new(1.0, p.border))
-            .rounding(9.0)
-            .inner_margin(12.0)
-            .show(ui, add)
-            .inner
-    }
-
-    // ---- Panels ------------------------------------------------------------
-
-    fn header(&self, ui: &mut egui::Ui) {
-        let p = self.palette;
-        ui.add_space(2.0);
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("DMR AES Key Generator")
-                    .size(21.0)
-                    .strong()
-                    .color(p.text),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                Self::pill(ui, &p, "auto-wipe");
-                Self::pill(ui, &p, "OS CSPRNG");
-                Self::pill(ui, &p, "RAM-only");
-            });
-        });
-        ui.label(
-            RichText::new(
-                "Cryptographically random hex keys for DMR AES — nothing is written to disk.",
-            )
-            .size(12.0)
-            .color(p.muted),
-        );
-        ui.add_space(2.0);
-    }
-
-    fn pill(ui: &mut egui::Ui, p: &Palette, text: &str) {
-        egui::Frame::none()
-            .fill(p.surface_hi)
-            .rounding(20.0)
-            .inner_margin(egui::Margin::symmetric(9.0, 3.0))
-            .show(ui, |ui| {
-                ui.label(RichText::new(text).size(10.5).strong().color(p.accent));
-            });
-    }
-
-    fn config_panel(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-        let p = self.palette;
-
-        Self::section_label(ui, &p, "CONFIGURATION");
-        Self::card(ui, &p, |ui| {
-            ui.label(RichText::new("Key strength").color(p.muted).size(12.0));
-            ui.add_space(2.0);
-            for size in [KeySize::Aes256, KeySize::Aes128] {
-                ui.radio_value(&mut self.config.key_size, size, size.label());
+            if i.consume_key(Modifiers::CTRL, Key::G) || i.consume_key(Modifiers::CTRL, Key::Enter) {
+                actions.push(Action::Generate);
             }
-
-            ui.add_space(10.0);
-            ui.label(RichText::new("Number of keys").color(p.muted).size(12.0));
-            ui.add(
-                egui::Slider::new(&mut self.config.num_keys, MIN_KEYS..=MAX_KEYS)
-                    .clamping(egui::SliderClamping::Always),
-            );
-
-            ui.add_space(10.0);
-            ui.checkbox(&mut self.config.uppercase, "Uppercase hex");
-            ui.checkbox(&mut self.config.start_hidden, "Hide keys on screen by default");
-        });
-
-        ui.add_space(12.0);
-        Self::section_label(ui, &p, "CLIPBOARD");
-        Self::card(ui, &p, |ui| {
-            ui.checkbox(
-                &mut self.config.clipboard_wipe_enabled,
-                "Auto-wipe clipboard after copy",
-            );
-            ui.add_enabled_ui(self.config.clipboard_wipe_enabled, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("after").color(p.muted).size(12.0));
-                    ui.add(
-                        egui::DragValue::new(&mut self.config.clipboard_wipe_secs)
-                            .range(1..=600)
-                            .suffix(" s"),
-                    );
-                });
-            });
-        });
-
-        ui.add_space(12.0);
-        Self::section_label(ui, &p, "MEMORY");
-        Self::card(ui, &p, |ui| {
-            ui.checkbox(&mut self.config.auto_clear_enabled, "Auto-clear keys from RAM");
-            ui.add_enabled_ui(self.config.auto_clear_enabled, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("after").color(p.muted).size(12.0));
-                    ui.add(
-                        egui::DragValue::new(&mut self.config.auto_clear_secs)
-                            .range(5..=3600)
-                            .suffix(" s"),
-                    );
-                });
-            });
-        });
-
-        ui.add_space(16.0);
-        let gen_btn = ui.add_sized(
-            [ui.available_width(), 42.0],
-            egui::Button::new(
-                RichText::new("Generate keys")
-                    .size(15.0)
-                    .strong()
-                    .color(p.on_accent),
-            )
-            .fill(p.accent)
-            .rounding(8.0),
-        );
-        if gen_btn.clicked() {
-            actions.push(Action::Generate);
-        }
-        if !self.keys.is_empty() {
-            ui.add_space(7.0);
-            if ui
-                .add_sized(
-                    [ui.available_width(), 32.0],
-                    egui::Button::new("Clear & wipe now").rounding(8.0),
-                )
-                .clicked()
-            {
-                actions.push(Action::ClearAll);
+            if i.consume_key(Modifiers::NONE, Key::Escape) {
+                actions.push(Action::HideAll);
             }
-        }
-    }
-
-    fn keys_panel(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-        let p = self.palette;
-        ui.horizontal(|ui| {
-            Self::section_label(ui, &p, "KEYS");
-            if !self.keys.is_empty() {
-                ui.label(
-                    RichText::new(format!("· {} in RAM", self.keys.len()))
-                        .size(11.5)
-                        .color(p.muted),
-                );
+            if i.consume_key(Modifiers::CTRL, Key::L) {
+                actions.push(Action::Lock);
             }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if !self.keys.is_empty() {
-                    if ui.button("Hide all").clicked() {
-                        actions.push(Action::RevealAll(false));
-                    }
-                    if ui.button("Reveal all").clicked() {
-                        actions.push(Action::RevealAll(true));
-                    }
-                }
-            });
         });
-        ui.add_space(4.0);
+    }
 
-        if self.keys.is_empty() {
-            ui.add_space(60.0);
-            ui.vertical_centered(|ui| {
-                ui.label(RichText::new("No keys in memory").size(16.0).color(p.muted));
-                ui.add_space(2.0);
-                ui.label(
-                    RichText::new("Set your options, then click \"Generate keys\".")
-                        .size(12.5)
-                        .color(p.muted),
-                );
-            });
-            return;
+    fn focus_guard(&mut self, ctx: &egui::Context) {
+        let focused = ctx.input(|i| i.viewport().focused).unwrap_or(true);
+        let minimized = ctx.input(|i| i.viewport().minimized).unwrap_or(false);
+        if (!focused || minimized) && self.policy.hide_on_blur {
+            self.keys.iter_mut().for_each(|k| k.revealed = false);
         }
-
-        let hex_len = self.config.key_size.hex_len();
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                for idx in 0..self.keys.len() {
-                    self.key_row(ui, idx, hex_len, actions);
-                    ui.add_space(8.0);
-                }
-            });
+        self.focused = focused && !minimized;
     }
 
-    fn key_row(&self, ui: &mut egui::Ui, idx: usize, hex_len: usize, actions: &mut Vec<Action>) {
-        let p = self.palette;
-        let entry = &self.keys[idx];
-        egui::Frame::none()
-            .fill(p.surface)
-            .stroke(egui::Stroke::new(1.0, p.border))
-            .rounding(9.0)
-            .inner_margin(egui::Margin::symmetric(12.0, 9.0))
-            .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        RichText::new(format!("{:02}", idx + 1))
-                            .monospace()
-                            .color(p.accent)
-                            .strong(),
-                    );
-                    ui.add_space(6.0);
-
-                    if entry.revealed {
-                        let hex = entry.hex(self.config.uppercase);
-                        ui.add(
-                            egui::Label::new(RichText::new(hex.as_str()).monospace().size(14.0))
-                                .selectable(true),
-                        );
-                    } else {
-                        // Middots render from the main font, unlike bullet glyphs.
-                        let mask: String = "\u{00B7}".repeat(hex_len.min(64));
-                        ui.label(RichText::new(mask).monospace().size(14.0).color(p.muted));
-                    }
-                });
-
-                ui.add_space(7.0);
-
-                // The horizontal wrapper keeps this action row a single line
-                // instead of expanding to fill the scroll area.
-                ui.horizontal(|ui| {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui
-                            .button(if entry.revealed { "Hide" } else { "Reveal" })
-                            .clicked()
-                        {
-                            actions.push(Action::ToggleReveal(idx));
-                        }
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new("Copy").strong().color(p.on_accent),
-                                )
-                                .fill(p.accent),
-                            )
-                            .on_hover_text("Copy to clipboard")
-                            .clicked()
-                        {
-                            actions.push(Action::Copy(idx));
-                        }
-                    });
-                });
-            });
-    }
-
-    fn status_bar(&self, ui: &mut egui::Ui) {
-        let p = self.palette;
-        ui.add_space(1.0);
-        ui.horizontal(|ui| {
-            let color = match self.status_kind {
-                StatusKind::Good => p.ok,
-                StatusKind::Error => p.danger,
-                StatusKind::Info => p.accent,
-            };
-            // Painted status dot — font-independent, no glyph/emoji needed.
-            let (rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
-            ui.painter().circle_filled(rect.center(), 4.0, color);
-            ui.add_space(2.0);
-            ui.label(RichText::new(&self.status).size(12.0));
-
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let mut shown = false;
-                if let Some(s) = Self::secs_left(self.clipboard_wipe_deadline) {
-                    ui.label(
-                        RichText::new(format!("clipboard wipe in {s}s"))
-                            .size(12.0)
-                            .color(p.muted),
-                    );
-                    shown = true;
-                }
-                if let Some(s) = Self::secs_left(self.keys_clear_deadline) {
-                    let sep = if shown { "  \u{00B7}  " } else { "" };
-                    ui.label(
-                        RichText::new(format!("keys clear in {s}s{sep}"))
-                            .size(12.0)
-                            .color(p.muted),
-                    );
-                }
-            });
+    pub fn protections(&self) -> Vec<Protection> {
+        let mut v = self.protections.clone();
+        v.extend(memory_protections(&self.vault));
+        v.push(match &self.clipboard.error {
+            None => Protection::new("Clipboard isolation", State::Active, Clipboard::isolation()),
+            Some(e) => Protection::new("Clipboard isolation", State::Failed, e.clone()),
         });
-        ui.add_space(1.0);
+        v.push(Protection::new(
+            "Text exposure",
+            State::Active,
+            "keys drawn glyph by glyph: never in text caches, accessibility trees or selectable text",
+        ));
+        v.push(Protection::new("Persistent storage", State::Active, "nothing written to disk: no settings, logs or temporary files"));
+        v.push(match self.operator.available {
+            Some(true) => Protection::new(
+                "Operator verification",
+                if self.policy.require_operator { State::Active } else { State::Partial },
+                if self.policy.require_operator {
+                    "required before keys are revealed or copied"
+                } else {
+                    "available, not required by policy"
+                },
+            ),
+            Some(false) => {
+                Protection::new("Operator verification", State::Unavailable, format!("{} not set up", platform::OPERATOR_METHOD))
+            }
+            None => Protection::new("Operator verification", State::Partial, "checking…"),
+        });
+        v
+    }
+
+    fn palette(&self) -> Palette {
+        self.palette
     }
 }
 
-impl eframe::App for KeygenApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.sync_theme(ctx);
-        let p = self.palette;
-        let mut actions: Vec<Action> = Vec::new();
+pub fn memory_protections(v_: &Vault) -> Vec<Protection> {
+    let mut v = Vec::new();
+    v.push(Protection::check(
+        "Key memory locking",
+        v_.locked,
+        "key pages pinned in RAM, never written to swap or the page file",
+        "page lock refused; keys may be swapped",
+    ));
+    v.push(Protection::new(
+        "Key memory guard",
+        State::Active,
+        if cfg!(windows) {
+            "key pages read-only at rest, writable only while a key is in use; no-access guard pages either side"
+        } else {
+            "key pages no-access except while a key is in use; no-access guard pages either side"
+        },
+    ));
+    v.push(match v_.seal {
+        Seal::Os => Protection::new("Key memory encryption", State::Active, "each key sealed with CryptProtectMemory while at rest"),
+        Seal::Masked => Protection::new(
+            "Key memory encryption",
+            State::Active,
+            "each key masked with an AES-256 keystream at rest; session key on a separate guarded page",
+        ),
+    });
+    if cfg!(unix) {
+        v.push(Protection::check("Dump exclusion", v_.dump_excluded, "MADV_DONTDUMP and MADV_WIPEONFORK on key pages", "madvise refused"));
+    }
+    v
+}
 
-        let panel_frame =
-            |fill| egui::Frame::none().fill(fill).inner_margin(egui::Margin::symmetric(16.0, 10.0));
+fn window_handle(cc: &CreationContext<'_>) -> isize {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match cc.window_handle().map(|h| h.as_raw()) {
+        Ok(RawWindowHandle::Win32(w)) => w.hwnd.get(),
+        _ => 0,
+    }
+}
 
-        egui::TopBottomPanel::top("header")
-            .frame(panel_frame(p.bg))
-            .show(ctx, |ui| self.header(ui));
-
-        egui::SidePanel::left("config")
-            .resizable(false)
-            .exact_width(278.0)
-            .frame(egui::Frame::none().fill(p.bg).inner_margin(egui::Margin::symmetric(16.0, 8.0)))
-            .show(ctx, |ui| {
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| self.config_panel(ui, &mut actions));
-            });
-
-        egui::TopBottomPanel::bottom("status")
-            .frame(egui::Frame::none().fill(p.surface).inner_margin(egui::Margin::symmetric(16.0, 7.0)))
-            .show(ctx, |ui| self.status_bar(ui));
-
-        egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(p.bg).inner_margin(egui::Margin::symmetric(16.0, 8.0)))
-            .show(ctx, |ui| self.keys_panel(ui, &mut actions));
-
-        for action in actions {
-            self.apply(action);
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.apply_theme(&ctx);
+        self.poll_operator(&ctx);
+        self.focus_guard(&ctx);
+        #[cfg(feature = "dev-screenshot")]
+        self.devshot(&ctx);
+        let mut actions = Vec::new();
+        self.shortcuts(&ctx, &mut actions);
+        self.layout(ui, &mut actions);
+        for a in actions {
+            self.apply(a);
         }
+        self.timers(&ctx);
+    }
 
-        self.process_timers(ctx);
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        self.palette.bg.to_normalized_gamma_f32()
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        // Best-effort: remove our secret from the clipboard. Key buffers are
-        // zeroized as `self.keys` is dropped.
-        self.clipboard.wipe_if_ours();
-        self.keys.clear();
+        self.destroy_keys();
+        self.vault.wipe_all();
     }
 }
