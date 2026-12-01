@@ -57,6 +57,7 @@ pub enum ThemeChoice {
     System,
     Dark,
     Light,
+    Night,
 }
 
 #[derive(Clone)]
@@ -163,7 +164,8 @@ pub fn parse_args() -> Result<Options, String> {
                     Some("dark") => ThemeChoice::Dark,
                     Some("light") => ThemeChoice::Light,
                     Some("system") => ThemeChoice::System,
-                    _ => return Err("--theme takes dark, light or system".into()),
+                    Some("night") => ThemeChoice::Night,
+                    _ => return Err("--theme takes dark, light, night or system".into()),
                 })
             }
             "--require-operator" => require_operator = true,
@@ -180,10 +182,11 @@ pub fn parse_args() -> Result<Options, String> {
     Ok(Options { marking, theme, require_operator, marking_locked, self_test })
 }
 
-pub const USAGE: &str = "dmr_hex [--marking TEXT] [--marking-color RRGGBB] [--theme dark|light|system] [--require-operator] [--self-test]
+pub const USAGE: &str =
+    "dmr_hex [--marking TEXT] [--marking-color RRGGBB] [--theme dark|light|night|system] [--require-operator] [--self-test]
 
   --marking            classification banner, e.g. SECRET or a custom caveat (locks it for the session)
   --marking-color      banner colour for a custom marking
-  --theme              force the colour scheme
+  --theme              force the colour scheme (night: red light for dark rooms)
   --require-operator   require Windows Hello before keys can be revealed or copied (cannot be turned off)
   --self-test          run the self-tests and process protections, print a report and exit (0 = pass)";

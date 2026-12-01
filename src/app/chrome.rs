@@ -35,7 +35,7 @@ pub fn mmss(secs: u64) -> String {
 impl App {
     pub(super) fn layout(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
         let p = self.palette();
-        let banner = Frame::NONE.fill(self.marking.bg);
+        let banner = Frame::NONE.fill(self.banner_colors().0);
         Panel::top("marking_top").exact_size(22.0).frame(banner).show_separator_line(false).show(ui, |ui| self.banner(ui));
         Panel::bottom("marking_bottom").exact_size(22.0).frame(banner).show_separator_line(false).show(ui, |ui| self.banner(ui));
         Panel::bottom("status")
@@ -68,9 +68,10 @@ impl App {
 
     fn banner(&self, ui: &mut Ui) {
         let rect = ui.max_rect();
-        let job = w::spaced(&self.marking.text, theme::semibold(11.5), self.marking.fg, 2.4);
+        let fg = self.banner_colors().1;
+        let job = w::spaced(&self.marking.text, theme::semibold(11.5), fg, 2.4);
         let g = ui.painter().layout_job(job);
-        ui.painter().galley(rect.center() - g.size() / 2.0, g, self.marking.fg);
+        ui.painter().galley(rect.center() - g.size() / 2.0, g, fg);
     }
 
     fn header(&mut self, ui: &mut Ui) {

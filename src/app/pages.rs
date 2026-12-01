@@ -193,16 +193,19 @@ impl App {
                     },
                 );
                 ui.add_space(gap);
-                w::setting_row(ui, &p, "Colour scheme", "Follow the operating system, or force the graphite or paper scheme.", |ui| {
-                    let mut i = match self.policy.theme {
-                        ThemeChoice::System => 0,
-                        ThemeChoice::Dark => 1,
-                        ThemeChoice::Light => 2,
-                    };
-                    if w::segmented(ui, &p, &mut i, &["System", "Graphite", "Paper"], 80.0, true) {
-                        self.policy.theme = [ThemeChoice::System, ThemeChoice::Dark, ThemeChoice::Light][i];
-                    }
-                });
+                w::setting_row(
+                    ui,
+                    &p,
+                    "Colour scheme",
+                    "Follow the operating system, force graphite or paper, or use night: red light on black for dark rooms.",
+                    |ui| {
+                        let all = [ThemeChoice::System, ThemeChoice::Dark, ThemeChoice::Light, ThemeChoice::Night];
+                        let mut i = all.iter().position(|t| *t == self.policy.theme).unwrap_or(0);
+                        if w::segmented(ui, &p, &mut i, &["System", "Graphite", "Paper", "Night"], 72.0, true) {
+                            self.policy.theme = all[i];
+                        }
+                    },
+                );
             });
             ui.add_space(8.0);
         });

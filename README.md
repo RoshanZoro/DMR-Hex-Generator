@@ -47,6 +47,8 @@ Runs on Windows 10 / 11 and Linux (X11 and Wayland).
   - rounded corners
 - Windows 10: dark title bar
 - Follows the system light or dark theme. The graphite scheme is dark and the paper scheme is light
+- Night scheme for dark rooms: black with every element in shades of red, like a red torch, so operators
+  keep their night vision (`--theme night`)
 - Spring animations throughout: buttons, toggles, segmented controls, the sidebar highlight, page changes,
   keys sliding in, a left-to-right reveal and a dissolve on destruction. They switch off when Windows'
   "Show animations" setting is off
@@ -54,14 +56,14 @@ Runs on Windows 10 / 11 and Linux (X11 and Wayland).
 ## Usage
 
 ```
-dmr_hex [--marking TEXT] [--marking-color RRGGBB] [--theme dark|light|system] [--require-operator] [--self-test]
+dmr_hex [--marking TEXT] [--marking-color RRGGBB] [--theme dark|light|night|system] [--require-operator] [--self-test]
 ```
 
 | Option | Effect |
 | --- | --- |
 | `--marking SECRET` | Classification banner. Uses a preset name or any text, and locks the marking for the session |
 | `--marking-color 0033A0` | Banner colour for a custom marking |
-| `--theme dark` | Force the colour scheme |
+| `--theme night` | Force the colour scheme: `dark`, `light` or `night` (red light) |
 | `--require-operator` | Windows Hello is mandatory and cannot be turned off in the console |
 | `--self-test` | Run the self-tests and apply the process protections, print a report, exit 0 on pass |
 

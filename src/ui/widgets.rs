@@ -101,7 +101,7 @@ impl<'a> Button<'a> {
             painter.rect(rect, RADIUS, fill, Stroke::new(1.0, stroke_c), StrokeKind::Inside);
             if self.kind == Kind::Primary && self.enabled {
                 let hl = Rect::from_min_max(rect.min + vec2(1.0, 1.0), pos2(rect.max.x - 1.0, rect.min.y + 2.0));
-                painter.rect_filled(hl, 0, Color32::from_white_alpha(28));
+                painter.rect_filled(hl, 0, p.accent_hi.gamma_multiply(0.45));
             }
             let content_w = galley.size().x + icon_w;
             let mut x = rect.center().x - content_w / 2.0;

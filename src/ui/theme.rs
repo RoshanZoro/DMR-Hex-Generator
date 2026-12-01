@@ -5,6 +5,7 @@ use egui::{Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId,
 #[derive(Clone, Copy)]
 pub struct Palette {
     pub dark: bool,
+    pub night: bool,
     pub chrome: Color32,
     pub bg: Color32,
     pub rail: Color32,
@@ -31,6 +32,7 @@ const fn hex(v: u32) -> Color32 {
 
 pub const GRAPHITE: Palette = Palette {
     dark: true,
+    night: false,
     chrome: hex(0x0E0F11),
     bg: hex(0x131417),
     rail: hex(0x0F1012),
@@ -53,6 +55,7 @@ pub const GRAPHITE: Palette = Palette {
 
 pub const PAPER: Palette = Palette {
     dark: false,
+    night: false,
     chrome: hex(0xE4E1DA),
     bg: hex(0xEFEDE7),
     rail: hex(0xE8E5DE),
@@ -73,8 +76,40 @@ pub const PAPER: Palette = Palette {
     bad: hex(0xB3261E),
 };
 
-pub fn palette(dark: bool) -> Palette {
-    if dark { GRAPHITE } else { PAPER }
+/// Red-light scheme for darkened rooms: black with every element a shade of
+/// red, so the operator keeps their night vision. State is told apart by
+/// brightness and icon rather than hue.
+pub const NIGHT: Palette = Palette {
+    dark: true,
+    night: true,
+    chrome: hex(0x050000),
+    bg: hex(0x000000),
+    rail: hex(0x030000),
+    surface: hex(0x0A0000),
+    sunken: hex(0x040000),
+    raised: hex(0x170202),
+    line: hex(0x2C0404),
+    line_strong: hex(0x4E0808),
+    text: hex(0xF0261A),
+    text2: hex(0xC41E12),
+    muted: hex(0x8C160C),
+    accent: hex(0xFF2A18),
+    accent_hi: hex(0xFF4F3D),
+    accent_soft: hex(0x2E0503),
+    on_accent: hex(0x000000),
+    ok: hex(0xB81C10),
+    warn: hex(0xFF5A40),
+    bad: hex(0xFF1A0A),
+};
+
+pub fn palette(dark: bool, night: bool) -> Palette {
+    if night {
+        NIGHT
+    } else if dark {
+        GRAPHITE
+    } else {
+        PAPER
+    }
 }
 
 const MEDIUM: &str = "medium";

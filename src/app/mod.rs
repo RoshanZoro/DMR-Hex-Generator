@@ -90,7 +90,7 @@ pub struct App {
     marking_locked: bool,
     palette: Palette,
     hwnd: isize,
-    styled: Option<(bool, egui::Color32)>,
+    styled: Option<(bool, bool, egui::Color32)>,
     title: String,
     operator: Operator,
     session: String,
@@ -222,14 +222,19 @@ impl App {
             ThemeChoice::System => egui::ThemePreference::System,
             ThemeChoice::Dark => egui::ThemePreference::Dark,
             ThemeChoice::Light => egui::ThemePreference::Light,
+            ThemeChoice::Night => egui::ThemePreference::Dark,
         };
         ctx.set_theme(pref);
+        let night = self.policy.theme == ThemeChoice::Night;
         let dark = ctx.theme() == egui::Theme::Dark;
-        self.palette = theme::palette(dark);
-        let key = (dark, self.marking.bg);
-        if self.styled != Some(key) && self.hwnd != 0 {
-            let p = self.palette;
-            platform::style_window(self.hwnd, dark, p.chrome, p.text2, self.marking.bg);
+        self.palette = theme::palette(dark, night);
+        let key = (dark, night, self.marking.bg);
+        if self.styled != Some(key) {
+            ctx.set_style_of(egui::Theme::Dark, theme::style(if night { &theme::NIGHT } else { &theme::GRAPHITE }));
+            if self.hwnd != 0 {
+                let p = self.palette;
+                platform::style_window(self.hwnd, dark, p.chrome, p.text2, self.banner_colors().0);
+            }
             self.styled = Some(key);
         }
         let title = format!("DMR Key Generation Console  ·  {}", self.marking.text);
@@ -516,6 +521,11 @@ impl App {
             None => Protection::new("Operator verification", State::Partial, "checking…"),
         });
         v
+    }
+
+    /// The night scheme keeps the marking text but draws it in red.
+    pub fn banner_colors(&self) -> (egui::Color32, egui::Color32) {
+        if self.palette.night { (egui::Color32::from_rgb(0x3A, 0, 0), self.palette.text) } else { (self.marking.bg, self.marking.fg) }
     }
 
     fn palette(&self) -> Palette {
