@@ -6,6 +6,7 @@ use super::{Action, App, Page};
 use crate::journal::{self, Tone};
 use crate::platform::State;
 use crate::ui::icons::{self, Icon};
+use crate::ui::motion;
 use crate::ui::theme::{self, Palette};
 use crate::ui::widgets::{self as w, Button, Kind};
 
@@ -52,11 +53,16 @@ impl App {
             .show(ui, |ui| self.rail(ui, actions));
         egui::CentralPanel::no_frame()
             .frame(Frame::NONE.fill(p.bg).inner_margin(Margin { left: 28, right: 28, top: 22, bottom: 12 }))
-            .show(ui, |ui| match self.page {
-                Page::Console => self.console(ui, actions),
-                Page::Policy => self.policy_page(ui),
-                Page::Journal => self.journal_page(ui),
-                Page::Integrity => self.integrity_page(ui, actions),
+            .show(ui, |ui| {
+                let t = motion::progress(motion::since_change(ui.ctx(), ui.scope_id().with("page"), self.page as u64), 0.38);
+                ui.multiply_opacity(t);
+                ui.add_space((1.0 - t) * 18.0);
+                match self.page {
+                    Page::Console => self.console(ui, actions),
+                    Page::Policy => self.policy_page(ui),
+                    Page::Journal => self.journal_page(ui),
+                    Page::Integrity => self.integrity_page(ui, actions),
+                }
             });
     }
 
@@ -108,17 +114,14 @@ impl App {
         });
     }
 
-    fn nav(&mut self, ui: &mut Ui, page: Page, icon: Icon, label: &str, count: Option<usize>) {
+    fn nav(&mut self, ui: &mut Ui, page: Page, icon: Icon, label: &str, count: Option<usize>) -> Rect {
         let p = self.palette();
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::click());
         let active = self.page == page;
-        let t = ui.ctx().animate_bool_responsive(resp.id.with("h"), resp.hovered() || active);
+        let t = ui.ctx().animate_bool_responsive(resp.id.with("h"), resp.hovered() && !active);
         let painter = ui.painter();
         if t > 0.0 {
-            painter.rect_filled(rect, theme::RADIUS, (if active { p.raised } else { p.surface }).gamma_multiply(t));
-        }
-        if active {
-            painter.rect_filled(Rect::from_min_size(rect.min + vec2(0.0, 9.0), vec2(3.0, 20.0)), 1, p.accent);
+            painter.rect_filled(rect, theme::RADIUS, p.surface.gamma_multiply(t));
         }
         let c = if active { p.text } else { w::lerp(p.text2, p.text, t) };
         icons::paint(painter, icon, pos2(rect.left() + 22.0, rect.center().y), 16.0, if active { p.accent } else { c });
@@ -130,14 +133,18 @@ impl App {
             c,
         );
         if let Some(n) = count.filter(|n| *n > 0) {
+            let pop = motion::since_change(ui.ctx(), resp.id.with("count"), n as u64);
+            let scale = 1.0 + 0.35 * (1.0 - motion::progress(pop, 0.45));
             let g = painter.layout_no_wrap(n.to_string(), theme::mono_medium(11.0), p.on_accent);
-            let r = Rect::from_center_size(pos2(rect.right() - 12.0 - g.size().x / 2.0, rect.center().y), g.size() + vec2(10.0, 4.0));
+            let r =
+                Rect::from_center_size(pos2(rect.right() - 12.0 - g.size().x / 2.0, rect.center().y), (g.size() + vec2(10.0, 4.0)) * scale);
             painter.rect_filled(r, 2, p.accent);
             painter.galley(r.center() - g.size() / 2.0, g, p.on_accent);
         }
         if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
             self.page = page;
         }
+        rect
     }
 
     fn rail(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
@@ -149,9 +156,11 @@ impl App {
         });
         ui.add_space(2.0);
         ui.spacing_mut().item_spacing.y = 2.0;
+        let highlight = ui.painter().add(egui::Shape::Noop);
         let n = self.keys.len();
-        self.nav(ui, Page::Console, Icon::Key, "Key generation", Some(n));
-        self.nav(ui, Page::Policy, Icon::Sliders, "Security policy", None);
+        let mut rects = Vec::new();
+        rects.push((Page::Console, self.nav(ui, Page::Console, Icon::Key, "Key generation", Some(n))));
+        rects.push((Page::Policy, self.nav(ui, Page::Policy, Icon::Sliders, "Security policy", None)));
         ui.add_space(14.0);
         ui.horizontal(|ui| {
             ui.add_space(10.0);
@@ -159,8 +168,20 @@ impl App {
         });
         ui.add_space(2.0);
         let events = self.journal.entries.len();
-        self.nav(ui, Page::Journal, Icon::Journal, "Session journal", Some(events));
-        self.nav(ui, Page::Integrity, Icon::Shield, "System integrity", None);
+        rects.push((Page::Journal, self.nav(ui, Page::Journal, Icon::Journal, "Session journal", Some(events))));
+        rects.push((Page::Integrity, self.nav(ui, Page::Integrity, Icon::Shield, "System integrity", None)));
+        if let Some((_, r)) = rects.iter().find(|(pg, _)| *pg == self.page) {
+            let y = motion::spring(ui.ctx(), ui.scope_id().with("nav-hl"), r.top(), 0.42, 0.8);
+            let hl = Rect::from_min_size(pos2(r.left(), y), r.size());
+            let bar = Rect::from_min_size(hl.min + vec2(0.0, 9.0), vec2(3.0, 20.0));
+            ui.painter().set(
+                highlight,
+                egui::Shape::Vec(vec![
+                    egui::epaint::RectShape::filled(hl, theme::RADIUS, p.raised).into(),
+                    egui::epaint::RectShape::filled(bar, 1, p.accent).into(),
+                ]),
+            );
+        }
 
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
@@ -220,11 +241,18 @@ impl App {
         let rect = ui.max_rect();
         ui.painter().line_segment([rect.left_top() + vec2(-16.0, 0.0), rect.right_top() + vec2(16.0, 0.0)], Stroke::new(1.0, p.line));
         ui.horizontal_centered(|ui| {
+            let since = motion::since_change(ui.ctx(), ui.scope_id().with("status"), motion::hash(&self.status.0));
+            let t = motion::progress(since, 0.4);
             let (r, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
             let c = tone_color(&p, self.status.1);
-            ui.painter().circle_filled(r.center(), 3.5, if self.status.1 == Tone::Info { p.accent } else { c });
-            ui.add_space(2.0);
-            w::text(ui, &self.status.0, theme::regular(12.0), p.text2);
+            let c = if self.status.1 == Tone::Info { p.accent } else { c };
+            let ring = motion::progress(since, 0.7);
+            if ring < 1.0 {
+                ui.painter().circle_stroke(r.center(), 3.5 + ring * 7.0, Stroke::new(1.5, c.gamma_multiply(1.0 - ring)));
+            }
+            ui.painter().circle_filled(r.center(), 3.5, c);
+            ui.add_space(2.0 + (1.0 - t) * 8.0);
+            w::text(ui, &self.status.0, theme::regular(12.0), p.text2.gamma_multiply(t));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 18.0;
                 w::text(ui, &journal::utc_now(true), theme::mono(11.5), p.muted);

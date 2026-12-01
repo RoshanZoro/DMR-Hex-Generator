@@ -213,6 +213,14 @@ pub fn attach_console() {
     }
 }
 
+/// The "Show animations in Windows" accessibility setting.
+pub fn animations_enabled() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW};
+    let mut on: i32 = 1;
+    unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &mut on as *mut i32 as *mut c_void, 0) };
+    on != 0
+}
+
 pub const OPERATOR_METHOD: &str = "Windows Hello";
 
 pub fn operator_available() -> bool {

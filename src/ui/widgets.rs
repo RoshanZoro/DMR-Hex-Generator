@@ -2,6 +2,7 @@ use egui::text::LayoutJob;
 use egui::{Align2, Color32, CursorIcon, FontId, Rect, Response, Sense, Stroke, StrokeKind, TextFormat, Ui, pos2, vec2};
 
 use super::icons::{self, Icon};
+use super::motion;
 use super::theme::{self, Palette, RADIUS};
 
 pub fn spaced(text: &str, font: FontId, color: Color32, spacing: f32) -> LayoutJob {
@@ -88,11 +89,11 @@ impl<'a> Button<'a> {
         if ui.is_rect_visible(rect) {
             let t = ui.ctx().animate_bool_responsive(resp.id.with("hover"), resp.hovered() && self.enabled);
             let pressed = resp.is_pointer_button_down_on() && self.enabled;
+            let press = motion::spring(ui.ctx(), resp.id.with("press"), pressed as u8 as f32, 0.28, 0.62);
+            let rect = rect.shrink2(rect.size() * 0.025 * press);
             let mut fill = lerp(fill, hover_fill, t);
             let mut stroke_c = if self.kind == Kind::Secondary { lerp(stroke, p.text2, t * 0.6) } else { stroke };
-            if pressed {
-                fill = fill.gamma_multiply(0.85);
-            }
+            fill = lerp(fill, fill.gamma_multiply(0.82), press);
             let alpha = if self.enabled { 1.0 } else { 0.38 };
             fill = fill.gamma_multiply(alpha);
             stroke_c = stroke_c.gamma_multiply(alpha);
@@ -124,6 +125,8 @@ pub fn lerp(a: Color32, b: Color32, t: f32) -> Color32 {
 pub fn icon_button(ui: &mut Ui, p: &Palette, icon: Icon, tip: &str, enabled: bool) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(30.0, 30.0), if enabled { Sense::click() } else { Sense::hover() });
     let t = ui.ctx().animate_bool_responsive(resp.id.with("hover"), resp.hovered() && enabled);
+    let press = motion::spring(ui.ctx(), resp.id.with("press"), (resp.is_pointer_button_down_on() && enabled) as u8 as f32, 0.25, 0.6);
+    let rect = rect.shrink(2.5 * press);
     let painter = ui.painter();
     painter.rect(
         rect,
@@ -144,13 +147,18 @@ pub fn toggle(ui: &mut Ui, p: &Palette, on: &mut bool, enabled: bool) -> Respons
         *on = !*on;
         resp.mark_changed();
     }
-    let t = ui.ctx().animate_bool_responsive(resp.id, *on);
+    let s = motion::spring(ui.ctx(), resp.id.with("knob"), *on as u8 as f32, 0.38, 0.68);
+    let held = motion::spring(ui.ctx(), resp.id.with("held"), (resp.is_pointer_button_down_on() && enabled) as u8 as f32, 0.25, 0.8);
+    let t = s.clamp(0.0, 1.0);
     let a = if enabled { 1.0 } else { 0.4 };
     let track = lerp(p.sunken, p.accent, t).gamma_multiply(a);
     let painter = ui.painter();
     painter.rect(rect, 10, track, Stroke::new(1.0, lerp(p.line_strong, p.accent, t).gamma_multiply(a)), StrokeKind::Inside);
-    let x = egui::lerp(rect.left() + 10.0..=rect.right() - 10.0, t);
-    painter.circle_filled(pos2(x, rect.center().y), 6.5, lerp(p.text2, p.on_accent, t).gamma_multiply(a));
+    let x = egui::lerp(rect.left() + 10.0..=rect.right() - 10.0, s);
+    let stretch = 5.0 * held;
+    let knob =
+        Rect::from_center_size(pos2(x + if *on { -stretch / 2.0 } else { stretch / 2.0 }, rect.center().y), vec2(13.0 + stretch, 13.0));
+    painter.rect_filled(knob, 7, lerp(p.text2, p.on_accent, t).gamma_multiply(a));
     if enabled { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp }
 }
 
@@ -162,7 +170,7 @@ pub fn segmented(ui: &mut Ui, p: &Palette, selected: &mut usize, items: &[&str],
     painter.rect(rect, RADIUS, p.sunken, Stroke::new(1.0, p.line), StrokeKind::Inside);
     let mut changed = false;
     let id = ui.scope_id().with(("seg", items.first().copied()));
-    let pos = ui.ctx().animate_value_with_time(id, *selected as f32, 0.12);
+    let pos = motion::spring(ui.ctx(), id, *selected as f32, 0.42, 0.78);
     let sel = Rect::from_min_size(pos2(rect.left() + pos * cell_w, rect.top()), vec2(cell_w, h)).shrink(3.0);
     painter.rect(sel, RADIUS - 1, p.raised, Stroke::new(1.0, p.line_strong), StrokeKind::Inside);
     painter.line_segment(
@@ -255,6 +263,11 @@ pub fn chip(ui: &mut Ui, p: &Palette, label: &str, value: &str, color: Color32) 
     let painter = ui.painter();
     painter.rect(rect, RADIUS, p.surface, Stroke::new(1.0, p.line), StrokeKind::Inside);
     let led = pos2(rect.left() + 11.0, rect.center().y);
+    let since = motion::since_change(ui.ctx(), resp.id.with("led"), motion::hash(color.to_array()));
+    let ring = motion::progress(since, 0.9);
+    if ring < 1.0 {
+        painter.circle_stroke(led, 3.2 + ring * 10.0, Stroke::new(1.5, color.gamma_multiply(1.0 - ring)));
+    }
     painter.circle_filled(led, 6.0, color.gamma_multiply(0.18));
     painter.circle_filled(led, 3.2, color);
     painter.galley(pos2(rect.left() + 21.0, rect.top() + 6.0), lj, p.muted);

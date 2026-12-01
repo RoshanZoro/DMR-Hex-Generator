@@ -50,7 +50,11 @@ impl App {
                 }
             }
         }
-        if frame == 40 {
+        let at = |k: &str, d: u32| env(k).parse::<u32>().unwrap_or(d);
+        if frame == at("DMR_SHOT_DESTROY_AT", 0) {
+            self.apply(Action::DestroyAll);
+        }
+        if frame == at("DMR_SHOT_FRAME", 40) {
             ctx.request_screenshot(move |img| {
                 let [w, h] = img.size;
                 let bytes: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();

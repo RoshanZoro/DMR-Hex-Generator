@@ -66,6 +66,10 @@ pub fn unseal(_ptr: *mut u8, _len: usize) {}
 
 pub fn attach_console() {}
 
+pub fn animations_enabled() -> bool {
+    true
+}
+
 pub const OPERATOR_METHOD: &str = "not available";
 
 pub fn operator_available() -> bool {

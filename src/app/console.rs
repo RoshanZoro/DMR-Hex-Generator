@@ -8,6 +8,7 @@ use super::{Action, App};
 use crate::config::{Algorithm, MAX_KEY_ID, MAX_KEYS, RevealMode};
 use crate::crypto;
 use crate::ui::icons::{self, Icon};
+use crate::ui::motion;
 use crate::ui::theme::{self, Palette, RADIUS};
 use crate::ui::widgets::{self as w, Button, Kind};
 
@@ -135,7 +136,13 @@ impl App {
             });
             ui.add_space(10.0);
             if self.keys.is_empty() {
-                self.empty_state(ui);
+                let now = self.started.elapsed().as_secs_f64();
+                let since = self.ghost.map(|g| (now - g.0) as f32).unwrap_or(f32::INFINITY);
+                if since < 0.45 && motion::enabled() {
+                    self.dissolve(ui, since / 0.45);
+                } else {
+                    self.empty_state(ui, motion::progress(since - 0.45, 0.4));
+                }
                 return;
             }
             self.table_header(ui);
@@ -152,22 +159,44 @@ impl App {
         });
     }
 
-    fn empty_state(&self, ui: &mut Ui) {
+    fn empty_state(&self, ui: &mut Ui, t: f32) {
         let p = self.palette();
         let h = (ui.available_height() - 8.0).clamp(220.0, 420.0);
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
         let painter = ui.painter();
         painter.rect(rect, RADIUS, p.sunken, Stroke::new(1.0, p.line), StrokeKind::Inside);
-        let c = rect.center() - vec2(0.0, 34.0);
-        icons::emblem(painter, c, 34.0, p.line_strong, p.sunken);
-        painter.text(c + vec2(0.0, 56.0), Align2::CENTER_CENTER, "No key material in memory", theme::semibold(15.0), p.text2);
+        let c = rect.center() - vec2(0.0, 34.0 - (1.0 - t) * 10.0);
+        let f = |col: Color32| w::lerp(p.sunken, col, t);
+        icons::emblem(painter, c, 34.0 * (0.85 + 0.15 * t), f(p.line_strong), p.sunken);
+        painter.text(c + vec2(0.0, 56.0), Align2::CENTER_CENTER, "No key material in memory", theme::semibold(15.0), f(p.text2));
         painter.text(
             c + vec2(0.0, 80.0),
             Align2::CENTER_CENTER,
             "Set the parameters and press Generate (Ctrl+G).",
             theme::regular(12.5),
-            p.muted,
+            f(p.muted),
         );
+    }
+
+    /// Destroyed rows scatter and collapse: the mask dots drift apart and fade.
+    fn dissolve(&self, ui: &mut Ui, t: f32) {
+        let p = self.palette();
+        let Some((_, n, lines)) = self.ghost else { return };
+        let e = motion::ease_out_cubic(t);
+        let row_h = (22.0 + lines as f32 * 22.0) * (1.0 - e * 0.6);
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), row_h * n.min(8) as f32), Sense::hover());
+        let painter = ui.painter();
+        let adv = 10.0;
+        for r in 0..n.min(8) {
+            let top = rect.top() + r as f32 * row_h;
+            for j in 0..(lines * 32) {
+                let seed = ((r * 131 + j * 17) % 23) as f32 / 23.0 - 0.5;
+                let x = rect.left() + 110.0 + (j % 32) as f32 * adv + (j % 32 / 4) as f32 * 8.5 + seed * 40.0 * e;
+                let y = top + 22.0 + (j / 32) as f32 * 22.0 * (1.0 - e * 0.6) - e * 14.0 * (0.5 + seed);
+                painter.circle_filled(pos2(x, y), 2.1 * (1.0 - e * 0.5), p.muted.gamma_multiply(1.0 - e));
+            }
+        }
+        ui.ctx().request_repaint();
     }
 
     fn table_header(&self, ui: &mut Ui) {
@@ -196,10 +225,13 @@ impl App {
             return;
         }
         let time = self.started.elapsed().as_secs_f64();
-        let appear = (((time - e.born) * 3.5 - i as f64 * 0.06).clamp(0.0, 1.0)) as f32;
+        let appear = if motion::enabled() { ((time - e.born - i.min(20) as f64 * 0.045) * 2.6).clamp(0.0, 1.0) as f32 } else { 1.0 };
         if appear < 1.0 {
             ui.ctx().request_repaint();
         }
+        let rise = motion::ease_out_cubic(appear);
+        let rect = rect.translate(vec2(0.0, (1.0 - rise) * 14.0));
+        let appear = rise;
         let cols = columns(rect);
         let painter = ui.painter().clone();
         if row.hovered() {
@@ -228,7 +260,7 @@ impl App {
             actions.push(Action::Reveal(i));
         }
         let show = (e.revealed || held) && allowed;
-        let t = ui.ctx().animate_bool_with_time(id.with("t"), show, 0.12);
+        let t = ui.ctx().animate_bool_with_time(id.with("t"), show, if motion::enabled() { 0.3 } else { 0.0 });
         let border = if show {
             p.accent.gamma_multiply(0.7)
         } else if fr.hovered() {
@@ -255,21 +287,30 @@ impl App {
             let col = j % 32;
             pos2(origin.x + col as f32 * glyphs.advance + (col / 4) as f32 * glyphs.gap, origin.y + line as f32 * 22.0)
         };
+        // Each glyph turns over a little after its left neighbour.
+        let span = 8.0;
+        let local = |j: usize| ((t * (n.min(32) as f32 + span) - (j % 32) as f32) / span).clamp(0.0, 1.0);
         if t < 1.0 {
             for j in 0..n {
                 let c = pos_of(j) + vec2(glyphs.advance / 2.0, 0.0);
-                painter.circle_filled(c, 2.1, fade(p.muted.gamma_multiply(1.0 - t)));
+                let l = local(j);
+                painter.circle_filled(c, 2.1 * (1.0 - l), fade(p.muted.gamma_multiply(1.0 - l)));
             }
         }
         if t > 0.0 {
-            let color = fade(p.text.gamma_multiply(t));
             let len = e.alg.bytes();
             self.mem.read(e.slot, |k| {
                 for (b, &byte) in k[..len].iter().enumerate() {
                     for (h, nib) in [(0, byte >> 4), (1, byte & 0x0f)] {
+                        let j = b * 2 + h;
+                        let l = motion::ease_out_cubic(local(j));
+                        if l <= 0.0 {
+                            continue;
+                        }
                         let g = &glyphs.hex[nib as usize];
-                        let pos = pos_of(b * 2 + h);
-                        painter.galley_with_override_text_color(pos2(pos.x, pos.y - g.size().y / 2.0), g.clone(), color);
+                        let pos = pos_of(j);
+                        let color = fade(p.text.gamma_multiply(l));
+                        painter.galley_with_override_text_color(pos2(pos.x, pos.y - g.size().y / 2.0 + (1.0 - l) * 5.0), g.clone(), color);
                     }
                 }
             });

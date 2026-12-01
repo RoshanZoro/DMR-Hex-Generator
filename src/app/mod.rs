@@ -96,6 +96,7 @@ pub struct App {
     session: String,
     started: Instant,
     focused: bool,
+    ghost: Option<(f64, usize, usize)>,
     #[cfg(feature = "dev-screenshot")]
     devshot: Option<devshot::DevShot>,
 }
@@ -103,6 +104,7 @@ pub struct App {
 impl App {
     pub fn new(cc: &CreationContext<'_>, opts: Options, mut protections: Vec<Protection>) -> Self {
         theme::install_fonts(&cc.egui_ctx);
+        crate::ui::motion::set_enabled(platform::animations_enabled());
         cc.egui_ctx.set_style_of(egui::Theme::Dark, theme::style(&theme::GRAPHITE));
         cc.egui_ctx.set_style_of(egui::Theme::Light, theme::style(&theme::PAPER));
 
@@ -197,6 +199,7 @@ impl App {
             session,
             started: Instant::now(),
             focused: true,
+            ghost: None,
             #[cfg(feature = "dev-screenshot")]
             devshot: devshot::DevShot::from_env(),
         };
@@ -303,6 +306,9 @@ impl App {
     fn destroy_keys(&mut self) -> usize {
         self.clear_clipboard();
         let n = self.keys.len();
+        if let Some(k) = self.keys.first() {
+            self.ghost = Some((self.started.elapsed().as_secs_f64(), n, k.alg.hex_len().div_ceil(32)));
+        }
         for k in self.keys.drain(..) {
             self.mem.wipe(k.slot);
         }

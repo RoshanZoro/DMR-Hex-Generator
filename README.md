@@ -47,6 +47,9 @@ Runs on Windows 10 / 11 and Linux (X11 and Wayland).
   - rounded corners
 - Windows 10: dark title bar
 - Follows the system light or dark theme. The graphite scheme is dark and the paper scheme is light
+- Spring animations throughout: buttons, toggles, segmented controls, the sidebar highlight, page changes,
+  keys sliding in, a left-to-right reveal and a dissolve on destruction. They switch off when Windows'
+  "Show animations" setting is off
 
 ## Usage
 
