@@ -109,13 +109,10 @@ impl App {
         cc.egui_ctx.set_style_of(egui::Theme::Light, theme::style(&theme::PAPER));
 
         let hwnd = window_handle(cc);
-        let capture_allowed = cfg!(feature = "dev-screenshot");
         protections.insert(
             0,
             if hwnd == 0 && cfg!(windows) {
                 Protection::new("Screen capture shield", State::Failed, "no native window handle")
-            } else if capture_allowed {
-                Protection::new("Screen capture shield", State::Failed, "disabled: development screenshot build")
             } else {
                 platform::protect_window(hwnd)
             },
