@@ -100,7 +100,7 @@ impl App {
                 };
                 w::chip(ui, &p, "SCREEN CAPTURE", cl, cc)
                     .on_hover_text("Window contents are excluded from screenshots, recordings and screen sharing");
-                let (ml, mc) = if self.vault.locked { ("LOCKED · SEALED", p.ok) } else { ("SEALED · UNLOCKED", p.warn) };
+                let (ml, mc) = if self.mem.locked { ("LOCKED · SEALED", p.ok) } else { ("SEALED · UNLOCKED", p.warn) };
                 w::chip(ui, &p, "KEY MEMORY", ml, mc);
                 let ok = self.tests_ok();
                 w::chip(ui, &p, "SELF-TEST", if ok { "PASS" } else { "FAIL" }, if ok { p.ok } else { p.bad });

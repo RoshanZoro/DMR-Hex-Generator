@@ -14,12 +14,12 @@ use crate::clipboard::Clipboard;
 use crate::config::{Algorithm, MAX_KEY_ID, MAX_KEYS, Marking, Options, Policy, RevealMode, ThemeChoice};
 use crate::crypto::{self, TestResult};
 use crate::journal::{Journal, Tone};
+use crate::keymem::{KeyMemory, Seal};
 use crate::platform::{self, Protection, State};
 use crate::ui::theme::{self, Palette};
-use crate::vault::{Seal, Vault};
 
 const CLIP_SLOT: usize = MAX_KEYS;
-const VAULT_SLOTS: usize = MAX_KEYS + 2;
+const MEM_SLOTS: usize = MAX_KEYS + 2;
 
 pub struct KeyEntry {
     pub slot: usize,
@@ -69,7 +69,7 @@ struct Operator {
 }
 
 pub struct App {
-    vault: Vault,
+    mem: KeyMemory,
     keys: Vec<KeyEntry>,
     alg: Algorithm,
     quantity: usize,
@@ -119,8 +119,8 @@ impl App {
             },
         );
 
-        let vault = Vault::new(VAULT_SLOTS).expect("cannot allocate secure memory");
-        let tests = crypto::self_tests(&vault);
+        let mem = KeyMemory::new(MEM_SLOTS).expect("cannot allocate secure memory");
+        let tests = crypto::self_tests(&mem);
         let mut journal = Journal::default();
         journal.add(Tone::Info, format!("Session opened on {}", platform::os_name()));
         for t in &tests {
@@ -170,7 +170,7 @@ impl App {
         };
 
         let mut app = App {
-            vault,
+            mem,
             keys: Vec::new(),
             alg: Algorithm::Aes256,
             quantity: 4,
@@ -304,7 +304,7 @@ impl App {
         self.clear_clipboard();
         let n = self.keys.len();
         for k in self.keys.drain(..) {
-            self.vault.wipe(k.slot);
+            self.mem.wipe(k.slot);
         }
         self.destroy_at = None;
         n
@@ -314,8 +314,8 @@ impl App {
         let Some(c) = self.clip.take() else {
             return false;
         };
-        let hex = self.vault.read(CLIP_SLOT, |k| crypto::to_hex(&k[..c.len], c.upper));
-        self.vault.wipe(CLIP_SLOT);
+        let hex = self.mem.read(CLIP_SLOT, |k| crypto::to_hex(&k[..c.len], c.upper));
+        self.mem.wipe(CLIP_SLOT);
         self.clipboard.clear_if(&hex)
     }
 
@@ -327,7 +327,7 @@ impl App {
         self.destroy_keys();
         let n = self.quantity.clamp(1, (MAX_KEY_ID + 1 - self.first_id).min(MAX_KEYS));
         let slots: Vec<usize> = (0..n).collect();
-        match crypto::generate(&self.vault, self.alg, &slots) {
+        match crypto::generate(&self.mem, self.alg, &slots) {
             Ok(out) => {
                 let now = self.started.elapsed().as_secs_f64();
                 self.keys = out
@@ -350,7 +350,7 @@ impl App {
                         "{n} {} key{} generated into guarded memory{}.",
                         self.alg.name(),
                         if n == 1 { "" } else { "s" },
-                        if self.vault.locked { ", locked and encrypted" } else { " (encrypted, page lock refused)" }
+                        if self.mem.locked { ", locked and encrypted" } else { " (encrypted, page lock refused)" }
                     ),
                     Tone::Good,
                 );
@@ -366,8 +366,8 @@ impl App {
         let Some(k) = self.keys.get(i) else { return };
         let (slot, id, len, upper) = (k.slot, k.id, k.alg.bytes(), self.upper);
         self.clear_clipboard();
-        let hex = self.vault.read(slot, |key| {
-            self.vault.write(CLIP_SLOT, |c| c[..len].copy_from_slice(&key[..len]));
+        let hex = self.mem.read(slot, |key| {
+            self.mem.write(CLIP_SLOT, |c| c[..len].copy_from_slice(&key[..len]));
             crypto::to_hex(&key[..len], upper)
         });
         match self.clipboard.set(&hex) {
@@ -381,7 +381,7 @@ impl App {
                 self.say(Tone::Good, format!("Key {id:03} copied to the isolated clipboard; {note}"));
             }
             Err(e) => {
-                self.vault.wipe(CLIP_SLOT);
+                self.mem.wipe(CLIP_SLOT);
                 self.say(Tone::Bad, format!("Copy failed: {e}"));
             }
         }
@@ -417,7 +417,7 @@ impl App {
                 self.say(Tone::Info, "Operator session locked");
             }
             Action::RerunTests => {
-                self.tests = crypto::self_tests(&self.vault);
+                self.tests = crypto::self_tests(&self.mem);
                 let ok = self.tests_ok();
                 self.say(
                     if ok { Tone::Good } else { Tone::Bad },
@@ -483,7 +483,7 @@ impl App {
 
     pub fn protections(&self) -> Vec<Protection> {
         let mut v = self.protections.clone();
-        v.extend(memory_protections(&self.vault));
+        v.extend(memory_protections(&self.mem));
         v.push(match &self.clipboard.error {
             None => Protection::new("Clipboard isolation", State::Active, Clipboard::isolation()),
             Some(e) => Protection::new("Clipboard isolation", State::Failed, e.clone()),
@@ -517,7 +517,7 @@ impl App {
     }
 }
 
-pub fn memory_protections(v_: &Vault) -> Vec<Protection> {
+pub fn memory_protections(v_: &KeyMemory) -> Vec<Protection> {
     let mut v = Vec::new();
     v.push(Protection::check(
         "Key memory locking",
@@ -579,6 +579,6 @@ impl eframe::App for App {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.destroy_keys();
-        self.vault.wipe_all();
+        self.mem.wipe_all();
     }
 }

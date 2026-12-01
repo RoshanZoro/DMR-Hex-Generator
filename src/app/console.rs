@@ -264,7 +264,7 @@ impl App {
         if t > 0.0 {
             let color = fade(p.text.gamma_multiply(t));
             let len = e.alg.bytes();
-            self.vault.read(e.slot, |k| {
+            self.mem.read(e.slot, |k| {
                 for (b, &byte) in k[..len].iter().enumerate() {
                     for (h, nib) in [(0, byte >> 4), (1, byte & 0x0f)] {
                         let g = &glyphs.hex[nib as usize];
@@ -338,7 +338,7 @@ impl App {
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let sealed = if self.vault.locked { "locked, guarded, encrypted" } else { "guarded, encrypted, NOT locked" };
+                let sealed = if self.mem.locked { "locked, guarded, encrypted" } else { "guarded, encrypted, NOT locked" };
                 w::text(ui, &format!("Memory: {sealed}"), theme::regular(12.0), p.muted);
             });
         });

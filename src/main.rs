@@ -5,22 +5,22 @@ mod clipboard;
 mod config;
 mod crypto;
 mod journal;
+mod keymem;
 mod platform;
 mod ui;
-mod vault;
 
 fn self_test(mut protections: Vec<platform::Protection>) -> i32 {
     use platform::State;
     platform::attach_console();
-    let vault = match vault::Vault::new(4) {
+    let mem = match keymem::KeyMemory::new(4) {
         Ok(v) => v,
         Err(e) => {
             println!("FAIL  secure memory: {e}");
             return 1;
         }
     };
-    let tests = crypto::self_tests(&vault);
-    protections.extend(app::memory_protections(&vault));
+    let tests = crypto::self_tests(&mem);
+    protections.extend(app::memory_protections(&mem));
     println!("DMR Key Generation Console {} self-test", env!("CARGO_PKG_VERSION"));
     println!(
         "{}

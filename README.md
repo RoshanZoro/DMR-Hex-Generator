@@ -112,7 +112,7 @@ turns off the capture shield. Never use it for operational builds.
 ```
 src/
 ├── main.rs        process hardening, options, self-test mode
-├── vault.rs       guarded, locked, sealed key memory
+├── keymem.rs      locked, guarded, sealed memory for the keys on screen
 ├── crypto.rs      generation, KCV, health and known-answer tests
 ├── clipboard.rs   isolated clipboard with verified clearing
 ├── journal.rs     in-memory session journal

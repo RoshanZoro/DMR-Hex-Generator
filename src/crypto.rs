@@ -2,7 +2,7 @@ use aes::cipher::{BlockEncrypt, KeyInit, generic_array::GenericArray};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::config::Algorithm;
-use crate::vault::{SLOT, Vault};
+use crate::keymem::{KeyMemory, SLOT};
 
 pub fn fill_random(buf: &mut [u8]) -> Result<(), String> {
     getrandom::fill(buf).map_err(|e| format!("OS random source failed: {e}"))
@@ -55,12 +55,12 @@ pub struct Generated {
 
 /// Fills the given slots with fresh keys straight from the OS CSPRNG. Fails
 /// closed: on any error or health-test failure every slot written is wiped.
-pub fn generate(vault: &Vault, alg: Algorithm, slots: &[usize]) -> Result<Vec<Generated>, String> {
+pub fn generate(mem: &KeyMemory, alg: Algorithm, slots: &[usize]) -> Result<Vec<Generated>, String> {
     let n = alg.bytes();
     let mut seen: Vec<[u8; 16]> = Vec::with_capacity(slots.len());
     let mut out = Vec::with_capacity(slots.len());
     for &slot in slots {
-        let r = vault.write(slot, |buf: &mut [u8; SLOT]| -> Result<([u8; 16], Option<[u8; 3]>), String> {
+        let r = mem.write(slot, |buf: &mut [u8; SLOT]| -> Result<([u8; 16], Option<[u8; 3]>), String> {
             fill_random(&mut buf[..n])?;
             let key = &buf[..n];
             if key.iter().all(|&b| b == key[0]) {
@@ -75,7 +75,7 @@ pub fn generate(vault: &Vault, alg: Algorithm, slots: &[usize]) -> Result<Vec<Ge
             }
             other => {
                 for &s in slots {
-                    vault.wipe(s);
+                    mem.wipe(s);
                 }
                 seen.zeroize();
                 return Err(match other {
@@ -123,7 +123,7 @@ fn aes_kat(key: &str, pt: &str, ct: &str) -> bool {
 
 /// Power-on self tests in the spirit of FIPS 140-3: known-answer tests for
 /// every algorithm used, plus RNG and secure-memory health checks.
-pub fn self_tests(vault: &Vault) -> Vec<TestResult> {
+pub fn self_tests(mem: &KeyMemory) -> Vec<TestResult> {
     let mut r = Vec::new();
     let mut add = |name, passed: bool, detail: &str| r.push(TestResult { name, passed, detail: detail.into() });
 
@@ -162,10 +162,10 @@ pub fn self_tests(vault: &Vault) -> Vec<TestResult> {
         },
     );
 
-    let slot = vault.capacity() - 1;
-    vault.write(slot, |s| s.copy_from_slice(&[0xA5; SLOT]));
-    let ok = vault.read(slot, |s| s.iter().all(|&x| x == 0xA5));
-    vault.wipe(slot);
+    let slot = mem.capacity() - 1;
+    mem.write(slot, |s| s.copy_from_slice(&[0xA5; SLOT]));
+    let ok = mem.read(slot, |s| s.iter().all(|&x| x == 0xA5));
+    mem.wipe(slot);
     add("Secure memory", ok, "guarded page round trip and wipe");
     r
 }
@@ -176,7 +176,7 @@ mod tests {
 
     #[test]
     fn self_tests_pass() {
-        let v = Vault::new(8).unwrap();
+        let v = KeyMemory::new(8).unwrap();
         for t in self_tests(&v) {
             assert!(t.passed, "{}", t.name);
         }
@@ -184,7 +184,7 @@ mod tests {
 
     #[test]
     fn generates_distinct_keys() {
-        let v = Vault::new(8).unwrap();
+        let v = KeyMemory::new(8).unwrap();
         let g = generate(&v, Algorithm::Aes256, &[0, 1, 2]).unwrap();
         assert_eq!(g.len(), 3);
         let a = v.read(0, |k| k.to_vec());

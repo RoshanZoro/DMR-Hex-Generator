@@ -23,7 +23,7 @@ pub enum Seal {
 /// Key store on its own pages: locked in RAM, excluded from crash dumps,
 /// fenced by no-access guard pages, writable only while a key is in use, and
 /// each slot sealed at rest.
-pub struct Vault {
+pub struct KeyMemory {
     // Declared first so it unlocks before `_alloc` frees the pages.
     _lock: Option<region::LockGuard>,
     _alloc: region::Allocation,
@@ -38,7 +38,7 @@ pub struct Vault {
     _not_sync: PhantomData<*const ()>,
 }
 
-impl Vault {
+impl KeyMemory {
     pub fn new(slots: usize) -> Result<Self, String> {
         let page = region::page::size();
         let data_len = (slots * SLOT).div_ceil(page) * page;
@@ -57,7 +57,7 @@ impl Vault {
         if seal == Seal::Masked {
             crate::crypto::fill_random(unsafe { std::slice::from_raw_parts_mut(mask, 32) })?;
         }
-        let vault = Vault {
+        let mem = KeyMemory {
             locked: lock.is_some(),
             _lock: lock,
             _alloc: alloc,
@@ -70,8 +70,8 @@ impl Vault {
             dump_excluded,
             _not_sync: PhantomData,
         };
-        vault.close();
-        Ok(vault)
+        mem.close();
+        Ok(mem)
     }
 
     pub fn capacity(&self) -> usize {
@@ -84,7 +84,7 @@ impl Vault {
 
     fn set(&self, prot: Protection) {
         unsafe { region::protect(self.data as *const u8, self.data_len + region::page::size(), prot) }
-            .expect("vault: cannot change protection");
+            .expect("key memory: cannot change protection");
     }
 
     fn open(&self) {
@@ -134,7 +134,7 @@ impl Vault {
     }
 
     fn slot_ptr(&self, slot: usize) -> *mut u8 {
-        assert!(slot < self.slots, "vault slot out of range");
+        assert!(slot < self.slots, "key slot out of range");
         unsafe { self.base().add(slot * SLOT) }
     }
 
@@ -180,7 +180,7 @@ impl Vault {
     }
 }
 
-impl Drop for Vault {
+impl Drop for KeyMemory {
     fn drop(&mut self) {
         self.wipe_all();
         self.set(Protection::READ_WRITE);
@@ -196,7 +196,7 @@ mod tests {
 
     #[test]
     fn roundtrip_and_wipe() {
-        let v = Vault::new(4).unwrap();
+        let v = KeyMemory::new(4).unwrap();
         v.write(2, |b| b[..4].copy_from_slice(&[1, 2, 3, 4]));
         assert_eq!(v.read(2, |b| b[..4].to_vec()), vec![1, 2, 3, 4]);
         v.write(3, |b| b[0] = 9);
@@ -206,7 +206,7 @@ mod tests {
 
     #[test]
     fn sealed_at_rest() {
-        let v = Vault::new(2).unwrap();
+        let v = KeyMemory::new(2).unwrap();
         v.write(1, |b| b.copy_from_slice(&[0x5A; SLOT]));
         v.open();
         let raw = unsafe { std::slice::from_raw_parts(v.slot_ptr(1), SLOT).to_vec() };
